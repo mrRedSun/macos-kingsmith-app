@@ -27,6 +27,12 @@ struct ControlPanel<Metrics: View>: View {
     @State private var pending: Task<Void, Never>?
     /// A preset tapped while stopped: applied once the belt moves.
     @State private var startAt: Double?
+    /// Stop was pressed and the belt is still slowing down.
+    @State private var stopping = false
+    /// Which way the belt's speed moved in the last sample: up, down, or 0 when steady.
+    /// The pad doesn't report its own target, so after a plain Start or a remote press
+    /// this is all the popup can say about where the belt is heading.
+    @State private var trend = 0
 
     init(actualKmh: Double?, canControl: Bool, canStop: Bool, imperial: Bool, range: FTMS.SpeedRange,
          presets: [Double], mode: Binding<LegacyProtocol.Mode>? = nil, live: @escaping () -> Live,
@@ -56,8 +62,9 @@ struct ControlPanel<Metrics: View>: View {
             beltButtons
         }
         .animation(.snappy(duration: 0.2), value: moving)
-        .onChange(of: actualKmh) { _, actual in
-            guard let actual, actual > 0 else { cancelPending(); target = nil; return }
+        .onChange(of: actualKmh) { previous, actual in
+            trend = previous.flatMap { old in actual.map { $0 > old + 0.05 ? 1 : $0 < old - 0.05 ? -1 : 0 } } ?? 0
+            guard let actual, actual > 0 else { cancelPending(); target = nil; stopping = false; return }
             starting = false
             if let kmh = startAt {
                 startAt = nil
@@ -72,9 +79,15 @@ struct ControlPanel<Metrics: View>: View {
             try? await Task.sleep(for: .seconds(8))
             if !Task.isCancelled { starting = false; startAt = nil }
         }
+        .task(id: stopping) {
+            // The belt takes about 5 s to stop; stop claiming so if it never does.
+            guard stopping else { return }
+            try? await Task.sleep(for: .seconds(10))
+            if !Task.isCancelled { stopping = false }
+        }
     }
 
-    /// The belt's real speed is the hero. A pending change shows underneath until the belt gets there.
+    /// The belt's real speed is the hero. Where it's heading shows underneath until it gets there.
     private var speedRow: some View {
         HStack {
             stepButton(-1, symbol: "minus", name: "Slower", key: .downArrow)
@@ -86,16 +99,9 @@ struct ControlPanel<Metrics: View>: View {
                         .monospacedDigit().contentTransition(.numericText())
                     Text(unit).font(.callout).foregroundStyle(.secondary)
                 }
-                Group {
-                    if let kmh = target ?? startAt {
-                        Text("\(moving ? "Changing" : "Starting") to \(SpeedControl.label(kmh, imperial: imperial)) \(unit)")
-                            .foregroundStyle(.tint)
-                    } else {
-                        Text(actualKmh == nil ? "Waiting for the pad" : moving ? (auto ? "Set by the pad" : "Current speed") : "Belt stopped")
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                .font(.caption).contentTransition(.opacity)
+                SpeedHeading(actualKmh: actualKmh, target: target, starting: starting, startAt: startAt,
+                             stopping: stopping, trend: trend, auto: auto, imperial: imperial)
+                    .contentTransition(.opacity)
             }
             .accessibilityElement(children: .combine)
             Spacer(minLength: 8)
@@ -103,6 +109,7 @@ struct ControlPanel<Metrics: View>: View {
         }
         .animation(.snappy(duration: 0.25), value: actualKmh)
         .animation(.snappy(duration: 0.2), value: target)
+        .animation(.snappy(duration: 0.2), value: stopping)
     }
 
     private func stepButton(_ steps: Int, symbol: String, name: String, key: KeyEquivalent) -> some View {
@@ -180,6 +187,7 @@ struct ControlPanel<Metrics: View>: View {
                 if moving {
                     Button {
                         cancelPending()
+                        target = nil; stopping = true
                         stop()
                     } label: { Label("Stop belt", systemImage: "stop.fill") }
                     .buttonStyle(BeltButtonStyle(tint: .beltStop))
@@ -219,12 +227,53 @@ struct ControlPanel<Metrics: View>: View {
                 return
             }
             setSpeed(kmh)
-            try? await Task.sleep(for: .seconds(12))
+            // Ramps take up to about 7 s (2 to 6 km/h); a target still unreached after this was lost.
+            try? await Task.sleep(for: .seconds(15))
             if !Task.isCancelled, target == kmh { target = nil }
         }
     }
 
     private func cancelPending() { pending?.cancel(); pending = nil }
+}
+
+/// Where the belt is heading: a known target as a tinted chip, else what it's doing.
+struct SpeedHeading: View {
+    let actualKmh: Double?
+    let target: Double?
+    let starting: Bool
+    let startAt: Double?
+    let stopping: Bool
+    let trend: Int
+    let auto: Bool
+    let imperial: Bool
+    private var unit: String { imperial ? "mph" : "km/h" }
+    private var moving: Bool { (actualKmh ?? 0) > 0 }
+
+    var body: some View {
+        if stopping {
+            chip("Stopping", symbol: "arrow.down", tint: .beltStop)
+        } else if let target, moving {
+            chip("Target \(SpeedControl.label(target, imperial: imperial)) \(unit)",
+                 symbol: target > (actualKmh ?? 0) ? "arrow.up" : "arrow.down", tint: .accentColor)
+        } else if starting {
+            chip(startAt.map { "Starting, then \(SpeedControl.label($0, imperial: imperial)) \(unit)" } ?? "Starting",
+                 symbol: "play.fill", tint: .beltStart)
+        } else {
+            let text = actualKmh == nil ? "Waiting for the pad"
+                : !moving ? "Belt stopped"
+                : trend > 0 ? "Speeding up" : trend < 0 ? "Slowing down"
+                : auto ? "Set by the pad" : "Current speed"
+            Text(text).font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private func chip(_ text: String, symbol: String, tint: Color) -> some View {
+        Label(text, systemImage: symbol)
+            .font(.callout.weight(.semibold)).monospacedDigit()
+            .foregroundStyle(tint)
+            .padding(.horizontal, 10).padding(.vertical, 3)
+            .background(tint.opacity(0.14), in: .capsule)
+    }
 }
 
 /// The belt's primary actions. Glass tint loses its color in inactive windows, so the

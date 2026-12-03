@@ -62,7 +62,7 @@ Your walk history stays in `~/Library/Application Support/WalkingPad`. Delete th
 2. Click the WalkingPad icon in the menu bar, then **Find walking pad**.
 3. Pick your pad from the list. From now on, the app connects to it by itself.
 4. Press **Start**, or tap a speed preset to start at that speed. The pad counts down from 3, then the belt moves.
-5. Change speed with **−** and **+**, the ↓ and ↑ keys, or a preset (2, 3, 4, or 5 km/h by default).
+5. Change speed with **−** and **+**, the ↓ and ↑ keys, or a preset (2, 3, 4, or 5 km/h by default). The big number is the belt's real speed; while it ramps to a speed you picked, a **Target** label under it shows where it's heading.
 6. Press **Stop belt** or Space to stop.
 
 The numbers under the speed are **this walk**: today's part of it. The footer shows today's steps, distance, and time.

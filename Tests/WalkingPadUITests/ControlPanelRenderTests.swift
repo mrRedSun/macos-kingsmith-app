@@ -48,6 +48,13 @@ struct ControlPanelRenderTests {
                 panel(actual: nil)
                 panel(actual: 3.0)
                 panel(actual: 2.4, mode: .auto)
+                VStack(spacing: 14) {
+                    SpeedHeading(actualKmh: 2.6, target: 4.0, starting: false, startAt: nil, stopping: false, trend: 1, auto: false, imperial: false)
+                    SpeedHeading(actualKmh: 4.0, target: 2.5, starting: false, startAt: nil, stopping: false, trend: -1, auto: false, imperial: false)
+                    SpeedHeading(actualKmh: 0, target: nil, starting: true, startAt: 3.0, stopping: false, trend: 0, auto: false, imperial: false)
+                    SpeedHeading(actualKmh: 1.8, target: nil, starting: false, startAt: nil, stopping: true, trend: -1, auto: false, imperial: false)
+                    SpeedHeading(actualKmh: 2.1, target: nil, starting: false, startAt: nil, stopping: false, trend: 1, auto: false, imperial: false)
+                }
                 VStack(alignment: .leading, spacing: 18) {
                     WeekChart(sessions: sampleWalks, imperial: false)
                     WalkDays(sessions: sampleWalks, imperial: false)
