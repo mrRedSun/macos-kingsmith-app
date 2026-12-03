@@ -10,9 +10,10 @@ import WalkingPadCore
 struct ControlPanelRenderTests {
     nonisolated static let enabled = ProcessInfo.processInfo.environment["WALKINGPAD_SNAPSHOTS"] != nil
 
-    private func panel(actual: Double?) -> some View {
+    private func panel(actual: Double?, mode: LegacyProtocol.Mode? = .manual) -> some View {
         ControlPanel(actualKmh: actual, canControl: true, canStop: true, imperial: false,
                      range: .conservative, presets: SpeedControl.defaultPresetsKmh,
+                     mode: mode.map { .constant($0) },
                      live: { .init(moving: false, busy: false) },
                      start: {}, stop: {}, setSpeed: { _ in }) {
             HStack(alignment: .top, spacing: 16) {
@@ -24,6 +25,19 @@ struct ControlPanelRenderTests {
         .frame(width: 336)
     }
 
+    /// A week of walks ending now, with a carried-over walk split at midnight.
+    private var sampleWalks: [WalkingSession] {
+        let now = Date()
+        return [(0, 25, 1100), (0, 140, 900), (1, 60, 1025), (3, 45, 2355), (4, 30, 1500), (6, 20, 800)]
+            .map { daysAgo, minutesAgo, steps in
+                let end = Calendar.current.date(byAdding: .day, value: -daysAgo, to: now)!.addingTimeInterval(-Double(minutesAgo) * 60)
+                var session = WalkingSession(startedAt: end.addingTimeInterval(-Double(steps) * 0.72))
+                session.endedAt = end; session.steps = steps; session.hasSteps = true
+                session.seconds = Int(Double(steps) * 0.72); session.distanceMeters = Int(Double(steps) * 0.6)
+                return session
+            }
+    }
+
     @Test(.enabled(if: enabled)) func rendersEveryBeltStateInBothAppearances() async throws {
         let directory = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
             .appendingPathComponent(".build/design-checks", isDirectory: true)
@@ -33,6 +47,12 @@ struct ControlPanelRenderTests {
                 panel(actual: 0)
                 panel(actual: nil)
                 panel(actual: 3.0)
+                panel(actual: 2.4, mode: .auto)
+                VStack(alignment: .leading, spacing: 18) {
+                    WeekChart(sessions: sampleWalks, imperial: false)
+                    WalkDays(sessions: sampleWalks, imperial: false)
+                }
+                .frame(width: 336)
                 SpeedPresetRows(presets: .constant(SpeedControl.defaultPresetsKmh), imperial: false, range: .conservative)
                     .padding(.horizontal, 16)
                     .background(Color(nsColor: .controlBackgroundColor), in: .rect(cornerRadius: 16))

@@ -14,8 +14,42 @@ public struct WalkingSession: Codable, Identifiable, Equatable, Sendable {
     public var padTracked: Bool = false
     /// The pad's walk ID, known once the pad has returned its stored record.
     public var padWalkID: UInt32?
+    /// The pad's counters when this session began. Set on the later days of a pad walk
+    /// that ran past midnight; this session's totals are the pad's counters minus these.
+    public var padBase: PadCounters?
     public init(id: UUID = UUID(), startedAt: Date) {
         self.id = id; self.startedAt = startedAt; self.endedAt = startedAt
+    }
+
+    /// The pad's own counters at the end of this session.
+    public var padTotals: PadCounters {
+        let base = padBase ?? .zero
+        return .init(seconds: base.seconds + seconds, meters: base.meters + distanceMeters, steps: base.steps + steps)
+    }
+    /// Sets this session's totals from the pad's counters.
+    public mutating func setPadTotals(_ totals: PadCounters) {
+        let base = padBase ?? .zero
+        seconds = totals.seconds - base.seconds
+        distanceMeters = totals.meters - base.meters
+        steps = totals.steps - base.steps
+    }
+}
+
+/// A KingSmith pad's per-walk counters.
+public struct PadCounters: Codable, Equatable, Sendable {
+    public var seconds: Int
+    public var meters: Int
+    public var steps: Int
+    public static let zero = Self(seconds: 0, meters: 0, steps: 0)
+    public init(seconds: Int, meters: Int, steps: Int) {
+        self.seconds = seconds; self.meters = meters; self.steps = steps
+    }
+    /// True when no counter is below `other`'s: the pad hasn't reset in between.
+    public func covers(_ other: Self) -> Bool {
+        seconds >= other.seconds && meters >= other.meters && steps >= other.steps
+    }
+    public func merged(_ other: Self) -> Self {
+        .init(seconds: max(seconds, other.seconds), meters: max(meters, other.meters), steps: max(steps, other.steps))
     }
 }
 
@@ -90,39 +124,64 @@ public struct SessionAccumulator: Sendable {
     }
 }
 
-/// KingSmith pads keep per-walk counters until the next walk starts and store a
-/// record of each walk. Sessions mirror those counters, so reconnecting continues
-/// a walk instead of losing what happened while disconnected.
+/// KingSmith pads keep per-walk counters until the pad returns to standby, and store a
+/// record of each walk. Sessions mirror those counters, so reconnecting continues a walk
+/// instead of losing what happened while disconnected. A pad left in manual mode keeps one
+/// walk open for days, so each day of a walk is its own session holding only that day's part.
 public enum PadWalks {
-    /// - Parameters:
-    ///   - latest: the newest pad-tracked session.
-    ///   - continuing: an earlier sample from this same connection already matched `latest`.
+    /// - Parameter latest: the newest pad-tracked session.
     /// Returns `latest` unchanged (same revision) when the counters match it.
+    ///
+    /// Counters that haven't dropped below `latest`'s continue its walk, even across a
+    /// reconnect: the pad resets them only in standby. (A walk taken while the app was off
+    /// that outgrew the previous one in every counter is undercounted; with the app running
+    /// it sees the reset.)
     public static func ingest(_ update: FTMS.Telemetry, at date: Date, latest: WalkingSession?,
-                              continuing: Bool) -> WalkingSession? {
+                              calendar: Calendar = .current) -> WalkingSession? {
         guard let seconds = update.elapsedSeconds, let meters = update.distanceMeters else { return nil }
-        let steps = update.steps ?? 0
-        guard seconds > 0 || meters > 0 || steps > 0 else { return nil }
-        if var current = latest, current.padTracked,
-           seconds >= current.seconds, meters >= current.distanceMeters, steps >= current.steps {
-            let unchanged = seconds == current.seconds && meters == current.distanceMeters && steps == current.steps
-            // Within one connection the counters only reset for a new walk. On a new
-            // connection, a walk that began after the last one was seen is new even if
-            // its counters are larger. A stored record later merges a wrong split.
-            let estimatedStart = date.addingTimeInterval(-Double(seconds))
-            if unchanged { return current }
-            if continuing || estimatedStart <= current.endedAt.addingTimeInterval(120) {
-                current.seconds = seconds; current.distanceMeters = meters; current.steps = steps
+        let counters = PadCounters(seconds: seconds, meters: meters, steps: update.steps ?? 0)
+        guard counters != .zero else { return nil }
+        if var current = latest, current.padTracked, counters.covers(current.padTotals) {
+            if counters == current.padTotals { return current }
+            if calendar.isDate(current.startedAt, inSameDayAs: date) {
+                current.setPadTotals(counters)
                 current.hasSteps = current.hasSteps || update.steps != nil
                 current.endedAt = date; current.revision += 1
                 return current
             }
+            // The walk ran into a new day: today gets only what was walked today.
+            var next = WalkingSession(startedAt: date)
+            next.padBase = current.padTotals; next.padWalkID = current.padWalkID
+            next.setPadTotals(counters)
+            next.startedAt = max(calendar.startOfDay(for: date), date.addingTimeInterval(-Double(next.seconds)))
+            next.endedAt = date
+            next.hasSteps = current.hasSteps || update.steps != nil; next.padTracked = true; next.revision = 1
+            return next
         }
         var session = WalkingSession(startedAt: date.addingTimeInterval(-Double(seconds)))
         session.endedAt = date
-        session.seconds = seconds; session.distanceMeters = meters; session.steps = steps
+        session.setPadTotals(counters)
         session.hasSteps = update.steps != nil; session.padTracked = true; session.revision = 1
         return session
+    }
+
+    /// Repairs a session that an earlier version created by counting a carried-over pad
+    /// walk again on a later day. `sessions` are pad-tracked, newest first; only the newest
+    /// can be affected. Returns the repaired newest session, or nil when it's fine.
+    public static func splitCarriedOverWalk(_ sessions: [WalkingSession], calendar: Calendar = .current) -> WalkingSession? {
+        guard sessions.count >= 2 else { return nil }
+        var newest = sessions[0]
+        let previous = sessions[1]
+        guard newest.padBase == nil, newest.padWalkID == nil,
+              !calendar.isDate(newest.startedAt, inSameDayAs: previous.startedAt),
+              newest.startedAt > previous.endedAt,
+              newest.padTotals.covers(previous.padTotals), newest.padTotals != previous.padTotals else { return nil }
+        let totals = newest.padTotals
+        newest.padBase = previous.padTotals; newest.padWalkID = previous.padWalkID
+        newest.setPadTotals(totals)
+        newest.startedAt = max(calendar.startOfDay(for: newest.endedAt), newest.endedAt.addingTimeInterval(-Double(newest.seconds)))
+        newest.revision += 1
+        return newest
     }
 
     public struct Merge: Equatable, Sendable {
@@ -140,7 +199,8 @@ public enum PadWalks {
     ///   - live: the session tracked on this connection, if any.
     ///   - clockOffset: learned from earlier walks, used to date walks the app never saw.
     public static func apply(_ record: LegacyProtocol.Record, at date: Date, sessions: [WalkingSession],
-                             live: UUID?, clockOffset: Double?) -> Merge {
+                             live: UUID?, clockOffset: Double?, calendar: Calendar = .current) -> Merge {
+        let recorded = PadCounters(seconds: record.seconds, meters: record.distanceMeters, steps: record.steps)
         let liveSession = sessions.first { $0.id == live && ($0.padWalkID == nil || $0.padWalkID == record.walkID) }
         func absorb(_ session: inout WalkingSession, _ other: WalkingSession?) {
             let before = session
@@ -149,9 +209,7 @@ public enum PadWalks {
                 var unchanged = session; unchanged.revision = before.revision
                 if other == nil, unchanged == before { session = before }
             }
-            session.seconds = max(session.seconds, record.seconds, other?.seconds ?? 0)
-            session.distanceMeters = max(session.distanceMeters, record.distanceMeters, other?.distanceMeters ?? 0)
-            session.steps = max(session.steps, record.steps, other?.steps ?? 0)
+            session.setPadTotals(session.padTotals.merged(recorded).merged(other?.padTotals ?? .zero))
             session.hasSteps = true
             session.endedAt = max(session.endedAt, other?.endedAt ?? session.endedAt)
             session.padWalkID = record.walkID; session.padTracked = true
@@ -160,16 +218,19 @@ public enum PadWalks {
         if var known = sessions.first(where: { $0.padWalkID == record.walkID }) {
             // A live session started after a split reconnect is the same walk when its
             // counters fit inside the record.
+            // (The newest session of a walk is found first, so a later day's part is never merged away.)
             let duplicate = liveSession.flatMap {
-                $0.id == known.id || $0.startedAt < known.startedAt || $0.seconds > record.seconds
-                    || $0.distanceMeters > record.distanceMeters ? nil : $0
+                $0.id == known.id || $0.startedAt < known.startedAt || !recorded.covers($0.padTotals)
+                    || !calendar.isDate($0.startedAt, inSameDayAs: known.startedAt) ? nil : $0
             }
             absorb(&known, duplicate)
             return Merge(session: known, removed: duplicate?.id)
         }
-        if var current = liveSession, current.padWalkID == nil, current.seconds <= record.seconds {
+        if var current = liveSession, current.padWalkID == nil, recorded.covers(current.padTotals) {
             absorb(&current, nil)
-            return Merge(session: current, clockOffset: current.startedAt.timeIntervalSince1970 - Double(record.walkID))
+            // Only a walk's first day starts when the walk does.
+            let offset = current.padBase == nil ? current.startedAt.timeIntervalSince1970 - Double(record.walkID) : nil
+            return Merge(session: current, clockOffset: offset)
         }
         // A walk the app never saw. Date it from the pad clock when known.
         let start = clockOffset.map { Date(timeIntervalSince1970: Double(record.walkID) + $0) }
@@ -199,6 +260,12 @@ public enum DisplayFormat {
         guard let meters else { return "—" }
         let value = String(format: "%.2f", Double(meters) / (imperial ? 1609.344 : 1000))
         return compact ? value : "\(value) \(imperial ? "mi" : "km")"
+    }
+    /// Walking time as words, for places that also show clock times: "24 min", "1 hr, 5 min".
+    public static func minutes(_ seconds: Int, estimated: Bool = false) -> String {
+        let text = seconds < 60 ? "\(seconds) s"
+            : Duration.seconds(seconds).formatted(.units(allowed: [.hours, .minutes], width: .abbreviated))
+        return (estimated ? "~" : "") + text
     }
     /// Compact form omits hours under one hour: 37:32.
     public static func duration(_ seconds: Int?, estimated: Bool = false, compact: Bool = false) -> String {

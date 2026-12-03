@@ -31,9 +31,7 @@ struct PreferencesView: View {
                         .labelsHidden().pickerStyle(.menu).fixedSize()
                     }.frame(minHeight: 48)
                     Divider()
-                    Toggle("Two rows", isOn: $model.barStacked)
-                        .toggleStyle(.switch).controlSize(.small)
-                        .frame(minHeight: 44)
+                    SettingToggle(title: "Two rows", isOn: $model.barStacked)
                     Divider()
                     MetricPreferenceRows(visible: $model.barMetrics)
                 }
@@ -56,53 +54,54 @@ struct PreferencesView: View {
 
                 VStack(alignment: .leading, spacing: 12) {
                     Text("Belt").font(.headline)
-                    VStack(alignment: .leading, spacing: 0) {
-                        Toggle("Stop when I step off", isOn: $model.stepOffStop)
-                            .frame(minHeight: 44)
+                    VStack(spacing: 0) {
+                        SettingToggle(title: "Stop when I step off", isOn: $model.stepOffStop)
                         Divider()
-                        Stepper(value: $model.stepOffDelay, in: 3...60) {
-                            Text("After \(model.stepOffDelay) seconds without walking")
+                        HStack {
+                            Text("After \(model.stepOffDelay) seconds without walking").font(.callout)
+                            Spacer()
+                            Stepper("Seconds without walking", value: $model.stepOffDelay, in: 3...60)
+                                .labelsHidden()
                         }
                         .frame(minHeight: 44)
                         .disabled(!model.stepOffStop)
                     }
-                    .toggleStyle(.switch).controlSize(.small)
-                    .padding(.horizontal, 16)
-                    .background(Color(nsColor: .controlBackgroundColor), in: .rect(cornerRadius: 16))
+                    .settingsCard()
                     Text("The pad only counts time and steps while someone walks, so the app stops a belt whose counters stay still. It starts checking 10 seconds after the belt starts, and only while the app is connected. KingSmith pads only. Keep the remote nearby.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
 
                 VStack(alignment: .leading, spacing: 12) {
                     Text("Connection").font(.headline)
-                    Toggle("Connect automatically", isOn: $model.autoConnect)
-                        .toggleStyle(.switch).controlSize(.small)
-                        .frame(minHeight: 44)
-                        .padding(.horizontal, 16)
-                        .background(Color(nsColor: .controlBackgroundColor), in: .rect(cornerRadius: 16))
+                    VStack(spacing: 0) {
+                        SettingToggle(title: "Open at login",
+                                      isOn: .init(get: { model.openAtLogin }, set: model.setOpenAtLogin))
+                        Divider()
+                        SettingToggle(title: "Connect automatically", isOn: $model.autoConnect)
+                    }
+                    .settingsCard()
+                    if let error = model.loginItemError {
+                        Label(error, systemImage: "exclamationmark.triangle").font(.caption)
+                    }
                     Text("Reconnects to the last pad whenever it wakes up. Disconnect in the popup pauses this until you connect again.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
 
                 VStack(alignment: .leading, spacing: 12) {
                     Text("Display").font(.headline)
-                    VStack(alignment: .leading, spacing: 0) {
-                        Toggle("Miles and mph", isOn: $model.imperial)
-                            .frame(minHeight: 44)
+                    VStack(spacing: 0) {
+                        SettingToggle(title: "Miles and mph", isOn: $model.imperial)
                         Divider()
-                        Toggle("FTMS step extension", isOn: $model.stepExtension)
-                            .frame(minHeight: 44)
+                        SettingToggle(title: "FTMS step extension", isOn: $model.stepExtension)
                     }
-                    .toggleStyle(.switch).controlSize(.small)
-                    .padding(.horizontal, 16)
-                    .background(Color(nsColor: .controlBackgroundColor), in: .rect(cornerRadius: 16))
+                    .settingsCard()
                     Text("Standard WalkingPad steps are automatic. The extension is only for FTMS firmware. Speed controls always use km/h.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
 
                 HStack {
                     DisclosureGroup("About your statistics") {
-                        Text("Activity stays on this Mac in SQLite. Only changes observed while connected are counted. Sessions split at midnight. A ~ marks estimated time. Steps may be partial if decoding started later. Compare firmware-specific FTMS steps with the pad before relying on them.")
+                        Text("Walks stay on this Mac. KingSmith pads count each walk themselves, so totals match the pad, including time walked while the app was closed. A walk belongs to the day it started. FTMS pads count only what the app sees while connected, split at midnight; ~ marks estimated time.")
                             .font(.caption).foregroundStyle(.secondary).padding(.top, 7)
                     }.font(.callout)
                     Spacer(minLength: 12)
@@ -116,6 +115,8 @@ struct PreferencesView: View {
         }
         .frame(width: 500, height: 650)
         .background(.regularMaterial)
+        // The login item can be removed in System Settings while the app runs.
+        .onAppear { model.refreshOpenAtLogin() }
     }
 }
 
@@ -220,3 +221,26 @@ private struct StatusItemPreview: View {
         .padding(24)
 }
 #endif
+
+/// A settings row with its label on the left and the switch at the trailing edge.
+private struct SettingToggle: View {
+    let title: String
+    @Binding var isOn: Bool
+    var body: some View {
+        HStack {
+            Text(title).font(.callout)
+            Spacer()
+            Toggle(title, isOn: $isOn).labelsHidden().toggleStyle(.switch).controlSize(.small)
+        }
+        .frame(minHeight: 44)
+    }
+}
+
+private extension View {
+    /// The rounded card behind a group of settings rows, full width.
+    func settingsCard() -> some View {
+        frame(maxWidth: .infinity)
+            .padding(.horizontal, 16)
+            .background(Color(nsColor: .controlBackgroundColor), in: .rect(cornerRadius: 16))
+    }
+}

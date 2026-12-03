@@ -1,8 +1,9 @@
 import SwiftUI
 import WalkingPadCore
 
-/// Belt controls. Speed changes are only offered while the belt moves: on A1-style
-/// pads "speed 0" is Stop, so a speed command could otherwise start the belt.
+/// Belt controls. Speed commands are only sent while the belt moves: on A1-style pads
+/// "speed 0" is Stop, so a speed command could otherwise start the belt. A preset tapped
+/// while the belt is stopped starts it and changes speed once it moves.
 struct ControlPanel<Metrics: View>: View {
     struct Live { var moving: Bool; var busy: Bool }
 
@@ -12,6 +13,8 @@ struct ControlPanel<Metrics: View>: View {
     let imperial: Bool
     let range: FTMS.SpeedRange
     let presets: [Double]
+    /// Auto or manual, for KingSmith pads; nil hides the choice. In auto the pad sets the speed.
+    let mode: Binding<LegacyProtocol.Mode>?
     /// Read at send time, so a debounced change never fires after the belt stopped.
     let live: () -> Live
     let start: () -> Void
@@ -22,18 +25,23 @@ struct ControlPanel<Metrics: View>: View {
     @State private var starting = false
     @State private var target: Double?
     @State private var pending: Task<Void, Never>?
+    /// A preset tapped while stopped: applied once the belt moves.
+    @State private var startAt: Double?
 
     init(actualKmh: Double?, canControl: Bool, canStop: Bool, imperial: Bool, range: FTMS.SpeedRange,
-         presets: [Double], live: @escaping () -> Live, start: @escaping () -> Void,
-         stop: @escaping () -> Void, setSpeed: @escaping (Double) -> Void,
+         presets: [Double], mode: Binding<LegacyProtocol.Mode>? = nil, live: @escaping () -> Live,
+         start: @escaping () -> Void, stop: @escaping () -> Void, setSpeed: @escaping (Double) -> Void,
          @ViewBuilder metrics: () -> Metrics) {
         self.actualKmh = actualKmh; self.canControl = canControl; self.canStop = canStop
-        self.imperial = imperial; self.range = range; self.presets = presets; self.live = live
-        self.start = start; self.stop = stop; self.setSpeed = setSpeed; self.metrics = metrics()
+        self.imperial = imperial; self.range = range; self.presets = presets; self.mode = mode
+        self.live = live; self.start = start; self.stop = stop; self.setSpeed = setSpeed; self.metrics = metrics()
     }
 
     private var moving: Bool { (actualKmh ?? 0) > 0 }
-    private var speedEnabled: Bool { canControl && moving }
+    private var auto: Bool { mode?.wrappedValue == .auto }
+    private var speedEnabled: Bool { canControl && moving && !auto }
+    /// Presets also start a stopped belt, except in auto mode.
+    private var presetsEnabled: Bool { canControl && !auto && (moving || !starting) }
     /// What the step buttons and preset highlight work from: the pending target, else the belt.
     private var workingKmh: Double? { target ?? (moving ? actualKmh : nil) }
     private var unit: String { imperial ? "mph" : "km/h" }
@@ -44,20 +52,25 @@ struct ControlPanel<Metrics: View>: View {
             metrics
             Divider()
             presetRow
+            if mode != nil { modeRow }
             beltButtons
         }
         .animation(.snappy(duration: 0.2), value: moving)
         .onChange(of: actualKmh) { _, actual in
             guard let actual, actual > 0 else { cancelPending(); target = nil; return }
             starting = false
+            if let kmh = startAt {
+                startAt = nil
+                if abs(actual - kmh) >= 0.05 { change(to: kmh, delay: .zero) }
+            }
             if let target, abs(actual - target) < 0.05 { self.target = nil }
         }
-        .onChange(of: canControl) { _, can in if !can { starting = false; cancelPending() } }
+        .onChange(of: canControl) { _, can in if !can { starting = false; startAt = nil; cancelPending() } }
         .task(id: starting) {
             // The pad takes a few seconds to spin up; give up waiting if it never reports motion.
             guard starting else { return }
             try? await Task.sleep(for: .seconds(8))
-            if !Task.isCancelled { starting = false }
+            if !Task.isCancelled { starting = false; startAt = nil }
         }
     }
 
@@ -74,11 +87,11 @@ struct ControlPanel<Metrics: View>: View {
                     Text(unit).font(.callout).foregroundStyle(.secondary)
                 }
                 Group {
-                    if let target {
-                        Text("Changing to \(SpeedControl.label(target, imperial: imperial)) \(unit)")
+                    if let kmh = target ?? startAt {
+                        Text("\(moving ? "Changing" : "Starting") to \(SpeedControl.label(kmh, imperial: imperial)) \(unit)")
                             .foregroundStyle(.tint)
                     } else {
-                        Text(actualKmh == nil ? "Waiting for the pad" : moving ? "Current speed" : "Belt stopped")
+                        Text(actualKmh == nil ? "Waiting for the pad" : moving ? (auto ? "Set by the pad" : "Current speed") : "Belt stopped")
                             .foregroundStyle(.secondary)
                     }
                 }
@@ -110,8 +123,8 @@ struct ControlPanel<Metrics: View>: View {
             GlassEffectContainer(spacing: 8) {
                 HStack(spacing: 8) {
                     ForEach(Array(presets.enumerated()), id: \.offset) { _, kmh in
-                        let selected = workingKmh.map { abs($0 - kmh) < 0.05 } ?? false
-                        Button { change(to: kmh, delay: .zero) } label: {
+                        let selected = (workingKmh ?? startAt).map { abs($0 - kmh) < 0.05 } ?? false
+                        Button { moving ? change(to: kmh, delay: .zero) : startBelt(at: kmh) } label: {
                             Text(SpeedControl.label(kmh, imperial: imperial))
                                 .font(.callout.weight(selected ? .semibold : .regular)).monospacedDigit()
                                 .frame(maxWidth: .infinity).padding(.vertical, 8)
@@ -120,17 +133,43 @@ struct ControlPanel<Metrics: View>: View {
                         .buttonStyle(.plain)
                         .glassEffect(.regular.tint(selected ? Color.accentColor.opacity(0.3) : .clear).interactive(),
                                      in: .capsule)
-                        .disabled(!speedEnabled)
-                        .accessibilityLabel("Set speed to \(SpeedControl.label(kmh, imperial: imperial)) \(unit)")
+                        .disabled(!presetsEnabled)
+                        .accessibilityLabel("\(moving ? "Set speed" : "Start") at \(SpeedControl.label(kmh, imperial: imperial)) \(unit)")
                         .accessibilityAddTraits(selected ? [.isSelected] : [])
                     }
                 }
             }
-            if canControl && !moving {
-                Text("Speed controls unlock once the belt is moving.")
-                    .font(.caption).foregroundStyle(.secondary)
+            if canControl, let hint {
+                Text(hint).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         }
+    }
+    private var hint: String? {
+        if auto { return "Auto: the pad speeds up as you walk toward the front and stops when you step off." }
+        return moving ? nil : "Tap a speed to start at it."
+    }
+
+    /// Like the phone app: auto or manual, switched while the belt is stopped.
+    private var modeRow: some View {
+        HStack {
+            Text("Mode").font(.callout)
+            Spacer()
+            if let mode {
+                Picker("Mode", selection: mode) {
+                    Text("Manual").tag(LegacyProtocol.Mode.manual)
+                    Text("Auto").tag(LegacyProtocol.Mode.auto)
+                }
+                .labelsHidden().pickerStyle(.segmented).fixedSize()
+                .disabled(!canControl || moving || starting)
+                .help(moving ? "Stop the belt to change mode" : "Auto lets the pad set the speed from where you walk")
+            }
+        }
+    }
+
+    private func startBelt(at kmh: Double?) {
+        startAt = kmh
+        starting = true
+        start()
     }
 
     /// One primary action for the belt's state. If the state is unknown, Stop is offered
@@ -147,10 +186,7 @@ struct ControlPanel<Metrics: View>: View {
                     .disabled(!canStop)
                     .keyboardShortcut(.space, modifiers: [])
                 } else {
-                    Button {
-                        starting = true
-                        start()
-                    } label: {
+                    Button { startBelt(at: nil) } label: {
                         if starting {
                             Label { Text("Starting…") } icon: { ProgressView().controlSize(.small) }
                         } else {

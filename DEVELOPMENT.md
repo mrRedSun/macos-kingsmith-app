@@ -47,7 +47,7 @@ bash scripts/build-app.sh && codesign --verify --strict build/WalkingPad.app
 ```
 
 - `WALKINGPAD_SNAPSHOTS=1 swift test --filter ControlPanelRender` shows the belt controls in a window briefly and saves light and dark captures to `.build/design-checks`. `BarReadoutTests` saves `menubar-{light,dark}.png` there the same way.
-- `WALKINGPAD_HARDWARE=KS-BDC2 swift test --filter Hardware` runs the Bluetooth controller against a real, awake pad: discovery, connection, and polled telemetry, without moving the belt. Add `WALKINGPAD_MOTOR=1` to also run Start, a speed change, and Stop through the app; run that only with nobody on the pad. Without the variables these tests are skipped.
+- `WALKINGPAD_HARDWARE=KS-BDC2 swift test --filter Hardware` runs the Bluetooth controller against a real, awake pad: discovery, connection, and polled telemetry, without moving the belt. Add `WALKINGPAD_MOTOR=1` to also run Start, a speed change, and Stop through the app, and the step-off stop on an empty belt; run that only with nobody on the pad. Without the variables these tests are skipped.
 
 ## Releasing
 
@@ -78,6 +78,7 @@ Frames are `F7 <header> <payload…> <checksum> FD`; the checksum is the low byt
 
 - **Status query** `F7 A2 00 00 A2 FD`, sent every second while connected; the pad sends nothing unprompted. Reply `F8 A2`: byte 2 state, 3 speed in 0.1 km/h, 4 mode (1 manual, 2 standby), 5–7 seconds, 8–10 distance in 10 m units, 11–13 steps. Counters are big-endian and reset when the pad enters standby.
 - **Start**: the pad ignores Start in standby. The app sends manual mode `F7 A2 02 01 A5 FD`, waits 0.5 s, then Start `F7 A2 04 01 A7 FD`; sent back-to-back, Start is ignored. Stop during the wait cancels the unsent Start. The pad counts down 3 s (states 9, 8, 7) before the belt moves.
+- **Mode**: opcode `02`: `00` auto, `01` manual, `02` standby, e.g. `F7 A2 02 00 A4 FD` for auto. The status reply reports it in byte 4. The popup's Mode choice sends it while the belt is stopped; Start sends the chosen mode before Start.
 - **Speed**: opcode `01` in 0.1 km/h, e.g. `F7 A2 01 19 BC FD` for 2.5 km/h. **Stop** is speed 0, `F7 A2 01 00 A3 FD`; the belt slows over about 3 s.
 - **Latest walk record**: query `F7 A7 AA FF 50 FD`. Reply `F8 A7`, 20 bytes: [2..5] walk ID (UInt32 BE, the walk's start time on the pad's own clock), [6..7] seconds, [8..9] distance in 10 m units, [10..11] steps, checksum at [18]. All zeros during a walk. After Stop, every query returns the same record; reading doesn't clear it. The reference library's `AA 00` variant appears to mark it read, so the app never sends it.
 - Stop then Start continues the same walk (same ID, counters continue). The pad counts only while someone walks; an empty belt for 42 s added 3 s.
@@ -93,19 +94,21 @@ Frames are `F7 <header> <payload…> <checksum> FD`; the checksum is the low byt
 - Start and speed need fresh telemetry and granted control. Speed works only while the belt moves, because older pads treat speed 0 as Stop and may treat a speed command as Start.
 - Rapid − and + taps coalesce into one command. Stop can be sent without fresh telemetry and jumps ahead of any queued command. After a timeout, a queued Stop gets one best-effort attempt; Start and speed are never retried.
 - A GATT write acknowledgement is not motor confirmation. FTMS waits for the matching control-point indication and reports rejection or timeout. Legacy pads have no acceptance indication; check the live speed.
-- **Step-off stop** (`StepOffDetector`, KingSmith pads only): while speed > 0, if neither the time nor the step counter changes for the configured delay (default 5 s), the app sends Stop once. Checking starts 10 s after the belt starts moving, to allow stepping on. Basis: on KS-BDC2 an empty belt added 2 s of time (during start-up) and no steps in 42 s. Verified on KS-BDC2 by stepping off mid-walk with the default 5 s. Distance isn't used; in 10 m units it advances too slowly at low speed. FTMS pads aren't covered because their elapsed time may count without a walker.
+- **Step-off stop** (`StepOffDetector`, KingSmith pads only): while speed > 0, if neither the time nor the step counter changes for the configured delay (default 5 s), the app sends Stop once. Checking starts 10 s after the belt starts moving, to allow stepping on. Basis: on KS-BDC2 an empty belt added 2 s of time (during start-up) and no steps in 42 s. Verified on KS-BDC2 by stepping off mid-walk with the default 5 s, and by `stepOffStopHaltsAnEmptyBelt` (empty belt at 3.5 km/h: counters froze within 2 s of starting, Stop sent at the end of the 10 s grace). Distance isn't used; in 10 m units it advances too slowly at low speed. FTMS pads aren't covered because their elapsed time may count without a walker.
 - Auto-connect uses `retrievePeripherals(withIdentifiers:)` and a pending `connect`, which CoreBluetooth never times out, so it completes when the pad wakes. It only reads status.
+- **Open at login** registers `SMAppService.mainApp`. The app registers itself once on first launch (`openAtLoginOffered` default); after that the system login item is the source of truth, so removing it in System Settings sticks.
 
 ## Statistics
 
-Sessions are stored in `~/Library/Application Support/WalkingPad/statistics.sqlite` (schema version 3). Settings live in the app's defaults domain.
+Sessions are stored in `~/Library/Application Support/WalkingPad/statistics.sqlite` (schema version 4). Settings live in the app's defaults domain.
 
 ### KingSmith pads (`PadWalks`)
 
 - A session mirrors the pad's own per-walk counters, so time walked while disconnected is included and a reconnect mid-walk continues the session.
 - On connect, and 3 s after the belt stops, the app reads the latest-walk record. It fills in a partly seen walk, merges a walk split by a reconnect, or adds a walk the app never saw. Re-reading an unchanged record writes nothing.
 - The walk ID is a pad-clock timestamp (on the test pad, about 178 days behind real time). The app learns the offset from a walk it watched live (`padClockOffset` default) and uses it to date imported walks. Before that, an imported walk is dated as ending at connect time.
-- Sessions belong to the day they started and are not split at midnight.
+- The pad resets its counters only in standby, and a pad left in manual mode keeps one walk open for days (seen on KS-BDC2: the next day started at the previous day's 736 s). Counters that haven't dropped below the latest session's continue its walk, even across reconnects. When that walk reaches a new day, a new session starts with `pad_base_*` set to the pad's counters at that point, and holds only the new day's part. A walk taken while the app was off that outgrew the previous walk in every counter is undercounted; with the app open at login it sees the reset.
+- `splitCarriedOverWalk` repairs, once (`carriedOverWalkRepaired` default), the newest session when an earlier version had counted a carried-over walk again.
 
 ### FTMS pads (`SessionAccumulator`)
 

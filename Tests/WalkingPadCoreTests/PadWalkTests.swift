@@ -10,34 +10,86 @@ struct PadWalkTests {
 
     @Test func reconnectingMidWalkKeepsTheWholeWalk() throws {
         // Connected late: the pad has already counted 10 minutes.
-        let first = try #require(PadWalks.ingest(sample(600, 500, 800), at: t0, latest: nil, continuing: false))
+        let first = try #require(PadWalks.ingest(sample(600, 500, 800), at: t0, latest: nil))
         #expect(first.seconds == 600 && first.distanceMeters == 500 && first.steps == 800)
         #expect(first.startedAt == t0.addingTimeInterval(-600) && first.padTracked)
         // Disconnected for 5 minutes, then reconnected while still walking.
         let later = t0.addingTimeInterval(300)
-        let resumed = try #require(PadWalks.ingest(sample(900, 750, 1200), at: later, latest: first, continuing: false))
+        let resumed = try #require(PadWalks.ingest(sample(900, 750, 1200), at: later, latest: first))
         #expect(resumed.id == first.id)
         #expect(resumed.seconds == 900 && resumed.distanceMeters == 750 && resumed.steps == 1200)
         #expect(resumed.endedAt == later && resumed.revision == first.revision + 1)
     }
     @Test func idlePadShowingTheSameWalkChangesNothing() throws {
-        let walk = try #require(PadWalks.ingest(sample(600, 500, 800), at: t0, latest: nil, continuing: false))
+        let walk = try #require(PadWalks.ingest(sample(600, 500, 800), at: t0, latest: nil))
         let hoursLater = t0.addingTimeInterval(4 * 3600)
-        let same = try #require(PadWalks.ingest(sample(600, 500, 800, speed: 0), at: hoursLater, latest: walk, continuing: false))
+        let same = try #require(PadWalks.ingest(sample(600, 500, 800, speed: 0), at: hoursLater, latest: walk))
         #expect(same == walk)
-        #expect(PadWalks.ingest(sample(0, 0, 0, speed: 0), at: hoursLater, latest: walk, continuing: false) == nil)
+        #expect(PadWalks.ingest(sample(0, 0, 0, speed: 0), at: hoursLater, latest: walk) == nil)
     }
-    @Test func resetCountersOrALaterLargerWalkStartANewSession() throws {
-        let walk = try #require(PadWalks.ingest(sample(600, 500, 800), at: t0, latest: nil, continuing: false))
-        let reset = try #require(PadWalks.ingest(sample(5, 0, 6), at: t0.addingTimeInterval(60), latest: walk, continuing: true))
-        #expect(reset.id != walk.id)
-        // Next day, a longer walk happened while disconnected.
-        let tomorrow = t0.addingTimeInterval(86_400)
-        let other = try #require(PadWalks.ingest(sample(1200, 900, 1500), at: tomorrow, latest: walk, continuing: false))
-        #expect(other.id != walk.id && other.startedAt == tomorrow.addingTimeInterval(-1200))
+    @Test func resetCountersStartANewSession() throws {
+        let walk = try #require(PadWalks.ingest(sample(600, 500, 800), at: t0, latest: nil))
+        let reset = try #require(PadWalks.ingest(sample(5, 0, 6), at: t0.addingTimeInterval(60), latest: walk))
+        #expect(reset.id != walk.id && reset.padBase == nil && reset.seconds == 5)
+    }
+    @Test func aWalkLeftOpenOvernightCountsOnlyTodaysPartToday() throws {
+        // The KS-BDC2 case: yesterday ended at 736 s; the pad stayed in manual mode,
+        // and today it shows 1367 s before the app connects.
+        let calendar = Calendar(identifier: .gregorian)
+        let yesterday = try #require(PadWalks.ingest(sample(736, 610, 1025), at: t0, latest: nil, calendar: calendar))
+        let today = t0.addingTimeInterval(86_400)
+        let carried = try #require(PadWalks.ingest(sample(1367, 1140, 1894), at: today, latest: yesterday, calendar: calendar))
+        #expect(carried.id != yesterday.id)
+        #expect(carried.seconds == 631 && carried.distanceMeters == 530 && carried.steps == 869)
+        #expect(carried.padBase == yesterday.padTotals && carried.padTotals == .init(seconds: 1367, meters: 1140, steps: 1894))
+        #expect(carried.startedAt == today.addingTimeInterval(-631))
+        // Walking on continues today's part only.
+        let later = try #require(PadWalks.ingest(sample(1400, 1170, 1940), at: today.addingTimeInterval(33), latest: carried, calendar: calendar))
+        #expect(later.id == carried.id && later.seconds == 664 && later.steps == 915)
+    }
+    @Test func aWalkAcrossMidnightSplitsAtMidnight() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "UTC")!
+        let midnight = calendar.startOfDay(for: t0).addingTimeInterval(86_400)
+        let before = try #require(PadWalks.ingest(sample(600, 500, 800), at: midnight.addingTimeInterval(-60), latest: nil, calendar: calendar))
+        let after = try #require(PadWalks.ingest(sample(720, 600, 960), at: midnight.addingTimeInterval(60), latest: before, calendar: calendar))
+        #expect(after.id != before.id && after.seconds == 120 && after.steps == 160)
+        #expect(after.startedAt == midnight) // Not before the day it belongs to.
+        // An idle pad still showing yesterday's counters adds nothing today.
+        let idle = try #require(PadWalks.ingest(sample(600, 500, 800, speed: 0), at: midnight.addingTimeInterval(3600), latest: before, calendar: calendar))
+        #expect(idle == before)
+    }
+    @Test func repairsADayThatCountedYesterdaysWalkAgain() throws {
+        let calendar = Calendar(identifier: .gregorian)
+        let yesterday = try #require(PadWalks.ingest(sample(736, 610, 1025), at: t0, latest: nil, calendar: calendar))
+        let today = t0.addingTimeInterval(86_400)
+        // What earlier versions stored: the whole pad counter as a new walk.
+        var doubled = WalkingSession(startedAt: today.addingTimeInterval(-1367))
+        doubled.endedAt = today; doubled.padTracked = true; doubled.hasSteps = true; doubled.revision = 2
+        doubled.setPadTotals(.init(seconds: 1367, meters: 1140, steps: 1894))
+        let fixed = try #require(PadWalks.splitCarriedOverWalk([doubled, yesterday], calendar: calendar))
+        #expect(fixed.id == doubled.id && fixed.revision == 3)
+        #expect(fixed.seconds == 631 && fixed.steps == 869 && fixed.padBase == yesterday.padTotals)
+        #expect(fixed.startedAt == today.addingTimeInterval(-631))
+        // Separate walks (counters reset in between) and same-day sessions are left alone.
+        var smaller = doubled; smaller.setPadTotals(.init(seconds: 300, meters: 200, steps: 400))
+        #expect(PadWalks.splitCarriedOverWalk([smaller, yesterday], calendar: calendar) == nil)
+        #expect(PadWalks.splitCarriedOverWalk([fixed, yesterday], calendar: calendar) == nil)
+    }
+    @Test func recordForACarriedOverWalkFillsTodaysPart() throws {
+        let calendar = Calendar(identifier: .gregorian)
+        let yesterday = try #require(PadWalks.ingest(sample(736, 610, 1025), at: t0, latest: nil, calendar: calendar))
+        let today = t0.addingTimeInterval(86_400)
+        let carried = try #require(PadWalks.ingest(sample(1367, 1140, 1894), at: today, latest: yesterday, calendar: calendar))
+        let record = LegacyProtocol.Record(walkID: 500, seconds: 1370, distanceMeters: 1140, steps: 1894)
+        let merge = PadWalks.apply(record, at: today.addingTimeInterval(10), sessions: [carried, yesterday],
+                                   live: carried.id, clockOffset: nil, calendar: calendar)
+        #expect(merge.session.id == carried.id && merge.removed == nil)
+        #expect(merge.session.seconds == 634 && merge.session.padWalkID == 500)
+        #expect(merge.clockOffset == nil) // Today's part doesn't start when the walk did.
     }
     @Test func recordCompletesTheLiveWalkAndLearnsThePadClock() throws {
-        let live = try #require(PadWalks.ingest(sample(2240, 1860, 3000), at: t0, latest: nil, continuing: false))
+        let live = try #require(PadWalks.ingest(sample(2240, 1860, 3000), at: t0, latest: nil))
         let record = LegacyProtocol.Record(walkID: 1_778_879_845, seconds: 2249, distanceMeters: 1870, steps: 3007)
         let merge = PadWalks.apply(record, at: t0.addingTimeInterval(10), sessions: [live], live: live.id, clockOffset: nil)
         #expect(merge.session.id == live.id && merge.removed == nil)

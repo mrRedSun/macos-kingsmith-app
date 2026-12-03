@@ -32,7 +32,7 @@ public actor SessionStore {
         }
         let version = sqlite3_column_int(versionStatement, 0)
         sqlite3_finalize(versionStatement)
-        guard version <= 3 else {
+        guard version <= 4 else {
             sqlite3_close(connection)
             throw StoreError(message: "This database requires a newer version of WalkingPad.")
         }
@@ -40,6 +40,11 @@ public actor SessionStore {
             + (version < 3 ? """
             ALTER TABLE sessions ADD COLUMN pad_tracked INTEGER NOT NULL DEFAULT 0;
             ALTER TABLE sessions ADD COLUMN pad_walk_id INTEGER;
+            """ : "")
+            + (version < 4 ? """
+            ALTER TABLE sessions ADD COLUMN pad_base_seconds INTEGER;
+            ALTER TABLE sessions ADD COLUMN pad_base_meters INTEGER;
+            ALTER TABLE sessions ADD COLUMN pad_base_steps INTEGER;
             """ : "")
         let schema = """
         PRAGMA journal_mode=WAL;
@@ -51,7 +56,7 @@ public actor SessionStore {
           has_steps INTEGER NOT NULL, revision INTEGER NOT NULL
         );
         \(migration)
-        PRAGMA user_version=3;
+        PRAGMA user_version=4;
         COMMIT;
         """
         guard sqlite3_exec(connection, schema, nil, nil, nil) == SQLITE_OK else {
@@ -64,11 +69,13 @@ public actor SessionStore {
 
     public func save(_ session: WalkingSession) throws {
         let sql = """
-        INSERT INTO sessions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO sessions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET started=excluded.started, ended=excluded.ended, meters=excluded.meters,
           seconds=excluded.seconds, steps=excluded.steps, has_steps=excluded.has_steps,
           revision=excluded.revision, estimated_time=excluded.estimated_time,
-          pad_tracked=excluded.pad_tracked, pad_walk_id=excluded.pad_walk_id
+          pad_tracked=excluded.pad_tracked, pad_walk_id=excluded.pad_walk_id,
+          pad_base_seconds=excluded.pad_base_seconds, pad_base_meters=excluded.pad_base_meters,
+          pad_base_steps=excluded.pad_base_steps
           WHERE excluded.revision > sessions.revision;
         """
         var statement: OpaquePointer?
@@ -87,6 +94,11 @@ public actor SessionStore {
         sqlite3_bind_int(statement, 10, session.padTracked ? 1 : 0)
         if let walk = session.padWalkID { sqlite3_bind_int64(statement, 11, Int64(walk)) }
         else { sqlite3_bind_null(statement, 11) }
+        let base = session.padBase.map { [$0.seconds, $0.meters, $0.steps] }
+        for (offset, column) in (Int32(12)...14).enumerated() {
+            if let base { sqlite3_bind_int64(statement, column, Int64(base[offset])) }
+            else { sqlite3_bind_null(statement, column) }
+        }
         guard sqlite3_step(statement) == SQLITE_DONE else { throw error() }
     }
 
@@ -119,6 +131,11 @@ public actor SessionStore {
             row.padTracked = sqlite3_column_int(statement, 9) != 0
             if sqlite3_column_type(statement, 10) != SQLITE_NULL {
                 row.padWalkID = UInt32(truncatingIfNeeded: sqlite3_column_int64(statement, 10))
+            }
+            if sqlite3_column_type(statement, 11) != SQLITE_NULL {
+                row.padBase = PadCounters(seconds: Int(sqlite3_column_int64(statement, 11)),
+                                          meters: Int(sqlite3_column_int64(statement, 12)),
+                                          steps: Int(sqlite3_column_int64(statement, 13)))
             }
             rows.append(row)
         }

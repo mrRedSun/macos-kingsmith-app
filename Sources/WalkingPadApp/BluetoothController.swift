@@ -27,8 +27,8 @@ final class BluetoothController: NSObject, ObservableObject, @preconcurrency CBC
     @Published private(set) var telemetry = FTMS.Telemetry()
     @Published private(set) var speedRange = FTMS.SpeedRange.conservative
     @Published private(set) var commandNotice: String?
-    /// Set when the app stopped an empty belt; cleared by the next Start.
-    @Published private(set) var steppedOffStop = false
+    /// When the app last stopped an empty belt; cleared by the next Start.
+    @Published private(set) var steppedOffAt: Date?
     @Published var errorMessage: String?
     var onTelemetry: ((FTMS.Telemetry) -> Void)?
     var onPadRecord: ((LegacyProtocol.Record) -> Void)?
@@ -161,10 +161,16 @@ final class BluetoothController: NSObject, ObservableObject, @preconcurrency CBC
         clearConnection()
     }
 
-    func start() {
-        steppedOffStop = false
+    /// `mode` applies to KingSmith pads, which are switched to it before Start.
+    func start(mode: LegacyProtocol.Mode = .manual) {
+        steppedOffAt = nil
         if profile == .ftms { sendFTMS(FTMS.start) }
-        else { sendLegacy(.start) }
+        else { sendLegacy(.start(mode)) }
+    }
+    /// KingSmith pads only. Switches between auto and manual without starting the belt.
+    func setMode(_ mode: LegacyProtocol.Mode) {
+        guard profile != .ftms else { return }
+        sendLegacy(.mode(mode))
     }
     func stop() {
         if profile == .ftms { sendFTMS(FTMS.stop) }
@@ -242,7 +248,7 @@ final class BluetoothController: NSObject, ObservableObject, @preconcurrency CBC
         let next = legacyWrites.complete()
         syncQueueState()
         guard let next else { return }
-        guard finished == .manualMode else { writeLegacy(next); return }
+        guard case .mode = finished, case .start = next else { writeLegacy(next); return }
         // KS-BDC2 ignores a Start sent together with the mode change but accepts one 0.3 s
         // later. Until it is written, Start counts as unsent, so Stop cancels it outright.
         legacyUnsent = next
@@ -327,7 +333,7 @@ final class BluetoothController: NSObject, ObservableObject, @preconcurrency CBC
         }
         telemetry.merge(update); fresh = true; armStaleTimeout()
         if profile != .ftms, hasControl, stepOffDelay != nil, stepOff.update(telemetry, at: Date()) {
-            steppedOffStop = true
+            steppedOffAt = Date()
             stop()
         }
         status = hasControl ? "Connected" : "Connected, read only"

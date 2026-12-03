@@ -39,12 +39,14 @@ private struct PadMenu: View {
     @ObservedObject var bluetooth: BluetoothController
     @State private var showHistory = false
     @State private var contentHeight: CGFloat = 0
+    /// The remote warning shows until it's acknowledged once.
+    @AppStorage("remoteNoticeSeen") private var remoteNoticeSeen = false
     private var controlsEnabled: Bool {
         bluetooth.connected && bluetooth.hasControl && bluetooth.fresh && !bluetooth.busy
     }
 
     var body: some View {
-        VStack(spacing: 20) {
+        VStack(spacing: 16) {
             header
             GlassNavigation(showHistory: $showHistory)
             ScrollView {
@@ -69,12 +71,12 @@ private struct PadMenu: View {
     }
 
     private var header: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 10) {
             Image(systemName: "figure.walk")
-                .font(.system(size: 23, weight: .medium))
-                .frame(width: 42, height: 42)
+                .font(.system(size: 17, weight: .medium))
+                .frame(width: 32, height: 32)
                 .glassEffect(.regular, in: .circle)
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 2) {
                 Text(bluetooth.connected ? bluetooth.connectedName ?? "WalkingPad" : "WalkingPad")
                     .font(.system(.headline, design: .rounded))
                 HStack(spacing: 5) {
@@ -101,9 +103,10 @@ private struct PadMenu: View {
         HStack {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Today").font(.caption).foregroundStyle(.secondary)
-                Text(DisplayFormat.distance(model.todayMeters, imperial: model.imperial))
-                    .font(.system(.callout, design: .rounded).weight(.medium))
+                Text(todaySummary)
+                    .font(.system(.callout, design: .rounded).weight(.medium)).monospacedDigit()
             }
+            .accessibilityElement(children: .combine)
             Spacer()
             if bluetooth.connected {
                 Button("Disconnect") { bluetooth.disconnect() }.buttonStyle(.plain).font(.caption)
@@ -119,6 +122,12 @@ private struct PadMenu: View {
         .overlay(alignment: .top) { Divider() }
     }
 
+    private var todaySummary: String {
+        let steps = model.todaySteps.map { "\($0.formatted()) steps · " } ?? ""
+        return steps + DisplayFormat.distance(model.todayMeters, imperial: model.imperial)
+            + " · " + DisplayFormat.minutes(model.todaySeconds)
+    }
+
     @ViewBuilder private var walkingControls: some View {
         ControlPanel(
             actualKmh: bluetooth.fresh ? bluetooth.telemetry.speedKmh : nil,
@@ -127,25 +136,37 @@ private struct PadMenu: View {
             imperial: model.imperial,
             range: bluetooth.speedRange,
             presets: SpeedControl.presets(model.speedPresets, range: bluetooth.speedRange),
+            mode: bluetooth.profile == .ftms ? nil : .init(get: { model.beltMode }, set: model.chooseMode),
             live: { [bluetooth] in
                 .init(moving: bluetooth.fresh && (bluetooth.telemetry.speedKmh ?? 0) > 0, busy: bluetooth.busy)
             },
-            start: bluetooth.start, stop: bluetooth.stop, setSpeed: bluetooth.setSpeed
+            start: model.startBelt, stop: bluetooth.stop, setSpeed: bluetooth.setSpeed
         ) {
-            HStack(alignment: .top, spacing: 16) {
-                MetricReadout(title: "Distance", value: model.value(.distance, source: "pad"))
-                MetricReadout(title: "Steps", value: model.value(.steps, source: "pad").replacingOccurrences(of: " steps", with: ""))
-                MetricReadout(title: "Time", value: model.value(.duration, source: "pad"))
+            // Today's part of the current walk, not the pad's raw counters, which can
+            // include earlier days when the pad never went back to standby.
+            let walk = model.thisWalk
+            VStack(alignment: .leading, spacing: 8) {
+                Text("This walk").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                HStack(alignment: .top, spacing: 16) {
+                    MetricReadout(title: "Distance", value: DisplayFormat.distance(walk?.distanceMeters, imperial: model.imperial))
+                    MetricReadout(title: "Steps", value: walk.flatMap { $0.hasSteps ? $0.steps.formatted() : nil } ?? "—")
+                    MetricReadout(title: "Time", value: DisplayFormat.duration(walk?.seconds, estimated: walk?.estimatedTime == true))
+                }
             }
         }
-        if bluetooth.steppedOffStop {
-            Label("Stopped because nobody was walking.", systemImage: "figure.stand").font(.caption)
+        if let stoppedAt = bluetooth.steppedOffAt {
+            Label("Stopped at \(stoppedAt.formatted(date: .omitted, time: .shortened)) because nobody was walking.",
+                  systemImage: "figure.stand").font(.caption)
         }
         if bluetooth.stopQueued {
             Label("Stop queued. Use your remote if needed.", systemImage: "clock").font(.caption)
         }
-        Text("Keep the remote nearby. Disconnecting or quitting doesn't stop the belt.")
-            .font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        if !remoteNoticeSeen {
+            InlineNotice(message: "Keep the remote nearby. Disconnecting or quitting doesn't stop the belt.",
+                         symbol: "hand.raised") {
+                Button("Got it") { remoteNoticeSeen = true }
+            }
+        }
     }
 
     @ViewBuilder private var connectionControls: some View {

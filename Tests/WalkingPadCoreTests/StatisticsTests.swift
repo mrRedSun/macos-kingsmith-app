@@ -80,6 +80,8 @@ struct StoreTests {
         var session = WalkingSession(startedAt: Date(timeIntervalSince1970: 100))
         session.distanceMeters = 123; session.steps = 456; session.hasSteps = true; session.revision = 2
         session.estimatedTime = true
+        session.padTracked = true; session.padWalkID = 7
+        session.padBase = .init(seconds: 736, meters: 610, steps: 1025)
         try await store.save(session)
         var stale = session
         stale.steps = 1; stale.revision = 1

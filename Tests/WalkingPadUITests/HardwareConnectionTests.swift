@@ -66,6 +66,64 @@ struct HardwareConnectionTests {
         bluetooth.disconnect()
     }
 
+    /// Moves the belt with nobody on it and waits for the step-off stop to halt it.
+    /// Run only with nobody on the pad, under the same variables as the test above.
+    @Test(.enabled(if: target != nil && ProcessInfo.processInfo.environment["WALKINGPAD_MOTOR"] != nil),
+          .timeLimit(.minutes(1)))
+    func stepOffStopHaltsAnEmptyBelt() async throws {
+        let target = try #require(Self.target)
+        let bluetooth = BluetoothController()
+        bluetooth.stepOffDelay = 5
+        try await waitUntil(10) { bluetooth.scan(); return bluetooth.scanning }
+        try await waitUntil(15) { bluetooth.devices.contains { $0.name == target } }
+        bluetooth.connect(try #require(bluetooth.devices.first { $0.name == target }))
+        defer { bluetooth.stop() }
+        let started = Date()
+        bluetooth.onTelemetry = { update in
+            print(String(format: "t=%4.1fs", Date().timeIntervalSince(started)), "speed", update.speedKmh ?? -1,
+                  "time", update.elapsedSeconds ?? -1, "steps", update.steps ?? -1)
+        }
+        let state = { "status=\(bluetooth.status) error=\(bluetooth.errorMessage ?? "-") \(bluetooth.telemetry)" }
+        try await waitUntil(20, state) { bluetooth.connected && bluetooth.fresh && bluetooth.hasControl }
+
+        bluetooth.start()
+        try await waitUntil(15, state) { (bluetooth.telemetry.speedKmh ?? 0) > 0 }
+        bluetooth.setSpeed(3.5) // A walking speed, faster than the start-up speed.
+        let moving = Date()
+        // 10 s to step on, then 5 s without counter changes, plus polling slack.
+        try await waitUntil(25, state) { bluetooth.steppedOffAt != nil }
+        print("Step-off stop fired after", Date().timeIntervalSince(moving), "s of movement")
+        try await waitUntil(10, state) { bluetooth.telemetry.speedKmh == 0 }
+        #expect(bluetooth.errorMessage == nil)
+        bluetooth.disconnect()
+    }
+
+    /// Switches a stopped pad to auto mode and back to manual, reading the mode back each time.
+    /// Mode changes don't move the belt, but run it with nobody on the pad like the tests above.
+    @Test(.enabled(if: target != nil && ProcessInfo.processInfo.environment["WALKINGPAD_MOTOR"] != nil),
+          .timeLimit(.minutes(1)))
+    func switchesBetweenAutoAndManual() async throws {
+        let target = try #require(Self.target)
+        let bluetooth = BluetoothController()
+        try await waitUntil(10) { bluetooth.scan(); return bluetooth.scanning }
+        try await waitUntil(15) { bluetooth.devices.contains { $0.name == target } }
+        bluetooth.connect(try #require(bluetooth.devices.first { $0.name == target }))
+        defer { bluetooth.setMode(.manual) }
+        let state = { "status=\(bluetooth.status) error=\(bluetooth.errorMessage ?? "-") \(bluetooth.telemetry)" }
+        try await waitUntil(20, state) { bluetooth.connected && bluetooth.fresh && bluetooth.hasControl }
+        try #require(bluetooth.telemetry.speedKmh == 0, "The belt must be stopped")
+        print("Pad mode on connect:", String(describing: bluetooth.telemetry.padMode))
+
+        bluetooth.setMode(.auto)
+        try await waitUntil(10, state) { bluetooth.telemetry.padMode == .auto }
+        try await Task.sleep(for: .seconds(3))
+        #expect(bluetooth.telemetry.speedKmh == 0) // Auto mode alone never moves an empty belt.
+        bluetooth.setMode(.manual)
+        try await waitUntil(10, state) { bluetooth.telemetry.padMode == .manual }
+        #expect(bluetooth.errorMessage == nil)
+        bluetooth.disconnect()
+    }
+
     private func waitUntil(_ seconds: Double, _ state: () -> String = { "" }, _ condition: () -> Bool) async throws {
         let deadline = Date().addingTimeInterval(seconds)
         while !condition() {

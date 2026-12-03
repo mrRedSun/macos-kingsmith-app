@@ -14,7 +14,7 @@ struct LegacyProtocolTests {
         // The query is the frame KS-BDC2 exposes on FE01 and answers. Motor commands
         // follow the A1 reference library: speed is opcode 1, Stop is speed 0.
         #expect(try LegacyProtocol.Command.statistics.encoded() == Data([0xF7, 0xA2, 0, 0, 0xA2, 0xFD]))
-        #expect(try LegacyProtocol.Command.start.encoded() == Data([0xF7, 0xA2, 4, 1, 0xA7, 0xFD]))
+        #expect(try LegacyProtocol.Command.start(.manual).encoded() == Data([0xF7, 0xA2, 4, 1, 0xA7, 0xFD]))
         #expect(try LegacyProtocol.Command.stop.encoded() == Data([0xF7, 0xA2, 1, 0, 0xA3, 0xFD]))
         #expect(try LegacyProtocol.Command.speed(2.5).encoded() == Data([0xF7, 0xA2, 1, 25, 0xBC, 0xFD]))
         for speed in [Double.nan, .infinity, -1, 0, 0.4, 6.1, 2.55] {
@@ -23,9 +23,9 @@ struct LegacyProtocolTests {
     }
     @Test func decodesCountersAndStepsWithoutAnFTMSExtension() throws {
         let sample = try LegacyProtocol.decode(reply)
-        #expect(sample == .init(speedKmh: 2.5, distanceMeters: 1230, elapsedSeconds: 60, steps: 456))
+        #expect(sample == .init(speedKmh: 2.5, distanceMeters: 1230, elapsedSeconds: 60, steps: 456, padMode: .manual))
         var decoder = LegacyProtocol.StreamDecoder()
-        #expect(decoder.append(capturedIdle) == [.status(.init(speedKmh: 0, distanceMeters: 0, elapsedSeconds: 0, steps: 0))])
+        #expect(decoder.append(capturedIdle) == [.status(.init(speedKmh: 0, distanceMeters: 0, elapsedSeconds: 0, steps: 0, padMode: .manual))])
     }
     @Test func rejectsInvalidChecksumsHeadersAndTruncation() {
         for length in 0..<reply.count {
@@ -59,7 +59,7 @@ struct LegacyProtocolTests {
     }
     @Test func ignoresCommandEchoesAndAcceptsF7StatusVariant() throws {
         var decoder = LegacyProtocol.StreamDecoder()
-        #expect(decoder.append(try LegacyProtocol.Command.start.encoded()).isEmpty)
+        #expect(decoder.append(try LegacyProtocol.Command.start(.manual).encoded()).isEmpty)
         #expect(decoder.append(reply).count == 1)
         var variant = reply; variant[0] = 0xF7
         #expect(try LegacyProtocol.decode(variant).steps == 456)
@@ -92,7 +92,7 @@ struct PadRecordTests {
         let status = Data([0xF8, 0xA2, 0, 0, 1, 0, 0x08, 0xC9, 0, 0, 0xBB, 0, 0x0B, 0xBF, 0, 0, 3, 0, 0xFC, 0xFD])
         var decoder = LegacyProtocol.StreamDecoder()
         let frames = decoder.append(status + captured.prefix(9))
-        #expect(frames == [.status(.init(speedKmh: 0, distanceMeters: 1870, elapsedSeconds: 2249, steps: 3007))])
+        #expect(frames == [.status(.init(speedKmh: 0, distanceMeters: 1870, elapsedSeconds: 2249, steps: 3007, padMode: .manual))])
         #expect(decoder.append(captured.dropFirst(9)).count == 1)
     }
     @Test func historyIsAPollThatNeverWaitsBehindMotorCommands() throws {
@@ -102,39 +102,40 @@ struct PadRecordTests {
         #expect(queue.complete() == nil)
         #expect(try queue.request(.history) == .history)
         #expect(!queue.busy)
-        #expect(try queue.request(.start) == nil)
+        #expect(try queue.request(.start(.manual)) == nil)
     }
 }
 
 struct LegacyQueueTests {
     @Test func startSwitchesToManualModeFirst() throws {
         // KS-BDC2 ignores Start in standby (mode 2) and starts after manual mode.
-        #expect(try LegacyProtocol.Command.manualMode.encoded() == Data([0xF7, 0xA2, 2, 1, 0xA5, 0xFD]))
+        #expect(try LegacyProtocol.Command.mode(.manual).encoded() == Data([0xF7, 0xA2, 2, 1, 0xA5, 0xFD]))
+        #expect(try LegacyProtocol.Command.mode(.auto).encoded() == Data([0xF7, 0xA2, 2, 0, 0xA4, 0xFD]))
         var queue = LegacyWriteQueue()
-        #expect(try queue.request(.start) == .manualMode)
+        #expect(try queue.request(.start(.manual)) == .mode(.manual))
         #expect(queue.busy)
-        #expect(queue.complete() == .start)
+        #expect(queue.complete() == .start(.manual))
         #expect(queue.complete() == nil)
         #expect(!queue.busy)
     }
     @Test func stopReplacesAQueuedStartAndTimeoutNeverStarts() throws {
         var queue = LegacyWriteQueue()
-        _ = try queue.request(.start)
+        _ = try queue.request(.start(.manual))
         #expect(try queue.request(.stop) == nil)
         #expect(queue.complete() == .stop)
         #expect(queue.complete() == nil)
-        _ = try queue.request(.start)
+        _ = try queue.request(.start(.manual))
         #expect(queue.timeout() == nil)
         _ = try queue.request(.statistics)
-        #expect(try queue.request(.start) == nil)
-        #expect(queue.complete() == .manualMode)
-        #expect(queue.complete() == .start)
+        #expect(try queue.request(.start(.manual)) == nil)
+        #expect(queue.complete() == .mode(.manual))
+        #expect(queue.complete() == .start(.manual))
     }
     @Test func pollingDoesNotBlockOrOverwriteStop() throws {
         var queue = LegacyWriteQueue()
         #expect(try queue.request(.statistics) == .statistics)
         #expect(!queue.busy)
-        #expect(try queue.request(.start) == nil)
+        #expect(try queue.request(.start(.manual)) == nil)
         #expect(try queue.request(.stop) == nil)
         #expect(queue.busy && queue.stopQueued)
         #expect(try queue.request(.statistics) == nil)
@@ -145,12 +146,12 @@ struct LegacyQueueTests {
     @Test func motorCommandsSerializeAndTimeoutOnlyDrainsStop() throws {
         var queue = LegacyWriteQueue()
         _ = try queue.request(.speed(2))
-        #expect(throws: (any Error).self) { try queue.request(.start) }
+        #expect(throws: (any Error).self) { try queue.request(.start(.manual)) }
         _ = try queue.request(.stop)
         #expect(queue.timeout() == .stop)
         #expect(queue.timeout() == nil)
         _ = try queue.request(.statistics)
-        _ = try queue.request(.start)
+        _ = try queue.request(.start(.manual))
         #expect(queue.timeout() == nil) // Never start after a failed poll.
         #expect(queue.inFlight == nil && queue.pending.isEmpty)
     }

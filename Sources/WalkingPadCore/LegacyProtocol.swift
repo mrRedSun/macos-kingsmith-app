@@ -14,17 +14,24 @@ public enum LegacyProtocol {
         }
     }
 
+    /// The pad's operating mode, status byte 4 and mode command opcode 2.
+    /// In auto mode the pad sets the speed from where you walk and stops when you step off.
+    public enum Mode: UInt8, Equatable, Sendable {
+        case auto = 0, manual = 1, standby = 2
+    }
+
     public enum Command: Equatable, Sendable {
-        case statistics, history, manualMode, start, stop, speed(Double)
+        /// `start` carries the mode the pad is switched to first; it ignores Start in standby.
+        case statistics, history, mode(Mode), start(Mode), stop, speed(Double)
         /// Queries never move the belt. They are dropped rather than queued behind motor commands.
         public var isMotorCommand: Bool { self != .statistics && self != .history }
-        /// All frames verified on KS-BDC2. Speed is opcode 1, Stop is speed 0, and
-        /// Start is ignored unless the pad is in manual mode (opcode 2, mode 1).
+        /// Verified on KS-BDC2: speed is opcode 1, Stop is speed 0, and Start is ignored
+        /// in standby, so the queue switches the mode (opcode 2) first.
         public func encoded() throws -> Data {
             switch self {
             case .statistics: return frame([0, 0])
             case .history: return frame([0xAA, 0xFF], header: 0xA7)
-            case .manualMode: return frame([2, 1])
+            case .mode(let mode): return frame([2, mode.rawValue])
             case .start: return frame([4, 1])
             case .stop: return frame([1, 0])
             case .speed(let kmh):
@@ -83,7 +90,7 @@ public enum LegacyProtocol {
             (Int(bytes[offset]) << 16) | (Int(bytes[offset + 1]) << 8) | Int(bytes[offset + 2])
         }
         return .init(speedKmh: Double(bytes[3]) / 10, distanceMeters: counter(8) * 10,
-                     elapsedSeconds: counter(5), steps: counter(11))
+                     elapsedSeconds: counter(5), steps: counter(11), padMode: Mode(rawValue: bytes[4]))
     }
 
     /// Reassembles split/coalesced BLE notifications. The bounded buffer drops
@@ -135,7 +142,7 @@ public enum LegacyProtocol {
 
 /// Serializes legacy GATT writes. Polls never queue up behind motor commands;
 /// Stop replaces any unsent command and follows the current write first.
-/// Start expands to manual mode followed by Start.
+/// Start expands to the mode change followed by Start.
 public struct LegacyWriteQueue: Sendable {
     public private(set) var inFlight: LegacyProtocol.Command?
     public private(set) var pending: [LegacyProtocol.Command] = []
@@ -144,7 +151,7 @@ public struct LegacyWriteQueue: Sendable {
     public init() {}
 
     public mutating func request(_ command: LegacyProtocol.Command) throws -> LegacyProtocol.Command? {
-        let sequence: [LegacyProtocol.Command] = command == .start ? [.manualMode, .start] : [command]
+        let sequence: [LegacyProtocol.Command] = if case .start(let mode) = command { [.mode(mode), command] } else { [command] }
         if inFlight == nil {
             inFlight = sequence[0]
             pending = Array(sequence.dropFirst())

@@ -2,6 +2,7 @@ import SwiftUI
 import AppKit
 import UniformTypeIdentifiers
 import Combine
+import ServiceManagement
 import WalkingPadCore
 
 @MainActor
@@ -38,6 +39,36 @@ final class AppModel: ObservableObject {
             bluetooth.autoConnect = autoConnect
         }
     }
+    /// Mirrors the system login item, which the user can also remove in System Settings.
+    @Published private(set) var openAtLogin = SMAppService.mainApp.status == .enabled
+    @Published var loginItemError: String?
+    func setOpenAtLogin(_ enabled: Bool) {
+        do {
+            if enabled { try SMAppService.mainApp.register() }
+            else { try SMAppService.mainApp.unregister() }
+            loginItemError = nil
+        } catch { loginItemError = "Couldn't change Open at login: \(error.localizedDescription)" }
+        refreshOpenAtLogin()
+    }
+    func refreshOpenAtLogin() { openAtLogin = SMAppService.mainApp.status == .enabled }
+    /// KingSmith pads: start in auto mode, where the pad sets the speed from where you walk.
+    @Published var autoMode = UserDefaults.standard.bool(forKey: "autoMode") {
+        didSet { UserDefaults.standard.set(autoMode, forKey: "autoMode") }
+    }
+    /// The mode the popup shows: the pad's own while it's awake, else the one Start will use.
+    var beltMode: LegacyProtocol.Mode {
+        if let mode = bluetooth.telemetry.padMode, mode != .standby { return mode }
+        return autoMode ? .auto : .manual
+    }
+    func chooseMode(_ mode: LegacyProtocol.Mode) {
+        autoMode = mode == .auto
+        // Switch an awake, stopped pad right away so it matches what the popup shows.
+        if let current = bluetooth.telemetry.padMode, current != .standby, current != mode,
+           (bluetooth.telemetry.speedKmh ?? 0) == 0 {
+            bluetooth.setMode(mode)
+        }
+    }
+    func startBelt() { bluetooth.start(mode: beltMode) }
     /// Stops the belt once nobody has walked on it for `stepOffDelay` seconds.
     @Published var stepOffStop = UserDefaults.standard.object(forKey: "stepOffStop") as? Bool ?? true {
         didSet { UserDefaults.standard.set(stepOffStop, forKey: "stepOffStop"); applyStepOff() }
@@ -60,17 +91,22 @@ final class AppModel: ObservableObject {
     private var unsaved: [UUID: WalkingSession] = [:]
     /// The pad walk this connection is following (KingSmith pads).
     private var padLive: UUID?
-    private var padContinuing = false
 
     init() {
         barMetrics = MetricPreferences.enabled(barMetrics).map(\.rawValue)
         bluetooth.stepExtension = stepExtension
         bluetooth.autoConnect = autoConnect
         applyStepOff()
+        // A menu-bar companion is only useful if it's running, so open at login by default.
+        // Asked once; after that the system login item is the source of truth.
+        if !UserDefaults.standard.bool(forKey: "openAtLoginOffered") {
+            UserDefaults.standard.set(true, forKey: "openAtLoginOffered")
+            setOpenAtLogin(true)
+        }
         bluetooth.onTelemetry = { [weak self] update in self?.record(update) }
         bluetooth.onPadRecord = { [weak self] record in self?.importPadRecord(record) }
         bluetooth.onDisconnect = { [weak self] in
-            self?.accumulator.reset(); self?.padLive = nil; self?.padContinuing = false
+            self?.accumulator.reset(); self?.padLive = nil
         }
         dayChangeSubscription = NotificationCenter.default.publisher(for: .NSCalendarDayChanged)
             .sink { [weak self] _ in
@@ -98,8 +134,17 @@ final class AppModel: ObservableObject {
                 self.storageReady = true
                 self.storageError = nil
                 for session in unsaved.values { persist(session) }
+                repairCarriedOverWalk()
             } catch { storageError = "Statistics are not saved: \(error.localizedDescription)" }
         }
+    }
+
+    /// Earlier versions counted a pad walk left open overnight again on the next day. Runs once.
+    private func repairCarriedOverWalk() {
+        let defaults = UserDefaults.standard
+        guard !defaults.bool(forKey: "carriedOverWalkRepaired") else { return }
+        defaults.set(true, forKey: "carriedOverWalkRepaired")
+        if let fixed = PadWalks.splitCarriedOverWalk(sessions.filter(\.padTracked)) { upsert(fixed) }
     }
 
     private func record(_ update: FTMS.Telemetry) {
@@ -111,8 +156,8 @@ final class AppModel: ObservableObject {
     private func followPadWalk(_ update: FTMS.Telemetry) {
         let latest = padLive.flatMap { id in sessions.first { $0.id == id } }
             ?? sessions.filter(\.padTracked).max { $0.endedAt < $1.endedAt }
-        guard let session = PadWalks.ingest(update, at: Date(), latest: latest, continuing: padContinuing) else { return }
-        padLive = session.id; padContinuing = true
+        guard let session = PadWalks.ingest(update, at: Date(), latest: latest) else { return }
+        padLive = session.id
         if session.revision != latest?.revision || session.id != latest?.id { upsert(session) }
     }
 
@@ -164,6 +209,8 @@ final class AppModel: ObservableObject {
     }
 
     var current: WalkingSession? { padLive.flatMap { id in sessions.first { $0.id == id } } ?? accumulator.session }
+    /// The current walk's part from today, if any.
+    var thisWalk: WalkingSession? { current.flatMap { Calendar.current.isDateInToday($0.startedAt) ? $0 : nil } }
     var today: [WalkingSession] { sessions.filter { Calendar.current.isDateInToday($0.startedAt) } }
     var todayMeters: Int { today.reduce(0) { $0 + $1.distanceMeters } }
     var todaySeconds: Int { today.reduce(0) { $0 + $1.seconds } }

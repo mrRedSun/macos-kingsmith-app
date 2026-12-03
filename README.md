@@ -61,9 +61,20 @@ Your walk history stays in `~/Library/Application Support/WalkingPad`. Delete th
 1. Wake your pad. Close the official KS Fit app, or turn off Bluetooth on your phone, so the pad is free to connect.
 2. Click the WalkingPad icon in the menu bar, then **Find walking pad**.
 3. Pick your pad from the list. From now on, the app connects to it by itself.
-4. Press **Start**. The pad counts down from 3, then the belt moves.
+4. Press **Start**, or tap a speed preset to start at that speed. The pad counts down from 3, then the belt moves.
 5. Change speed with **−** and **+**, the ↓ and ↑ keys, or a preset (2, 3, 4, or 5 km/h by default).
 6. Press **Stop belt** or Space to stop.
+
+The numbers under the speed are **this walk**: today's part of it. The footer shows today's steps, distance, and time.
+
+### Manual and auto mode
+
+Like the phone app, the popup lets you pick the pad's **Mode** while the belt is stopped:
+
+- **Manual**: you set the speed in the app or with the remote.
+- **Auto**: the pad sets the speed itself. Walk toward the front to speed up, toward the back to slow down, and step off to stop. The speed buttons are off in auto mode.
+
+The app remembers your choice and uses it the next time it starts the belt from standby.
 
 > [!WARNING]
 > Bluetooth Stop is not an emergency stop. Keep the pad's remote within reach. Closing the app or losing the connection does not stop the belt.
@@ -74,8 +85,9 @@ The app never starts the belt or changes its speed on its own. Auto-connect only
 
 Step off the pad and the belt stops by itself after 5 seconds. The pad counts time and steps only while someone walks, so when both stop moving, the app sends Stop and the popup says why. Change the delay (3 to 60 seconds) or turn it off in **Settings › Belt**.
 
-- After you press Start you get 10 seconds to step on before it starts checking.
-- It only works while the app is running and connected. Without the app, the belt keeps going.
+- It works however the belt was started: from the app, the remote, or the pad.
+- After the belt starts moving you get 10 seconds to step on before it starts checking.
+- It only works while the app is running and connected. Without the app, the belt keeps going. **Open at login** (on by default) keeps the app running.
 - KingSmith pads only.
 
 ## Menu bar
@@ -99,21 +111,23 @@ Turn on **Two rows** to stack them in pairs, which keeps the item narrow. Turn e
 
 ## History
 
-Open the popup and switch to **History** to see past walks and export them as a CSV file.
+Open the popup and switch to **History** to see a bar chart of the last 7 days and your walks grouped by day, each day with its totals. Export everything as a CSV file with the share button.
 
 The pad counts each walk itself, so the app's totals match the pad's display. A few things to know:
 
 - If the app was closed or disconnected during a walk, it picks up the pad's numbers when it reconnects. Nothing is lost.
 - Stopping and starting the belt continues the same walk. A new walk begins when the pad goes back to standby.
+- A pad left in manual mode can keep one walk going for days. Each day then gets only what you walked that day.
 - The pad only counts while someone is walking. Running it empty adds almost nothing.
 - The pad remembers only its latest walk. If you take several walks with the app closed, only the last one shows up.
-- A walk belongs to the day it started, even if it runs past midnight.
+- A walk that runs past midnight is split there, so each day counts only its own part.
 
 ## Settings
 
 - **Menu bar**: which numbers to show, their order, and **Two rows**.
 - **Speed presets**: the four speed buttons in the popup.
 - **Stop when I step off**: on by default, after 5 seconds. See [Stop when you step off](#stop-when-you-step-off).
+- **Open at login**: on by default, so the app is running and connected whenever you walk. You can also remove it in System Settings › General › Login Items.
 - **Connect automatically**: on by default. **Disconnect** in the popup pauses it until you connect again or restart the app.
 - **Miles and mph**: switch units.
 
