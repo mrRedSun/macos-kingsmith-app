@@ -24,8 +24,8 @@ struct PreferencesView: View {
                         Text("Totals from").font(.callout)
                         Spacer()
                         Picker("Counter source", selection: $model.barSource) {
-                            Text("This session").tag("session")
                             Text("Today").tag("today")
+                            Text("This session").tag("session")
                             Text("Pad totals").tag("pad")
                         }
                         .labelsHidden().pickerStyle(.menu).fixedSize()

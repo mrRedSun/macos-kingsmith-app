@@ -23,9 +23,17 @@ struct LegacyProtocolTests {
     }
     @Test func decodesCountersAndStepsWithoutAnFTMSExtension() throws {
         let sample = try LegacyProtocol.decode(reply)
-        #expect(sample == .init(speedKmh: 2.5, distanceMeters: 1230, elapsedSeconds: 60, steps: 456, padMode: .manual))
+        #expect(sample == .init(speedKmh: 2.5, distanceMeters: 1230, elapsedSeconds: 60, steps: 456, padMode: .manual, countdown: 0))
         var decoder = LegacyProtocol.StreamDecoder()
-        #expect(decoder.append(capturedIdle) == [.status(.init(speedKmh: 0, distanceMeters: 0, elapsedSeconds: 0, steps: 0, padMode: .manual))])
+        #expect(decoder.append(capturedIdle) == [.status(.init(speedKmh: 0, distanceMeters: 0, elapsedSeconds: 0, steps: 0, padMode: .manual, countdown: 0))])
+    }
+    @Test func decodesTheStartCountdown() throws {
+        // KS-BDC2 reports state 9, 8, 7 in the three seconds after Start, then 1 when the belt moves.
+        for (state, seconds) in [(9, 3), (8, 2), (7, 1), (1, 0), (0, 0)] as [(UInt8, Int)] {
+            var frame = Array(reply); frame[2] = state
+            frame[frame.count - 2] = frame[1..<(frame.count - 2)].reduce(0, &+)
+            #expect(try LegacyProtocol.decode(Data(frame)).countdown == seconds)
+        }
     }
     @Test func rejectsInvalidChecksumsHeadersAndTruncation() {
         for length in 0..<reply.count {
@@ -92,7 +100,7 @@ struct PadRecordTests {
         let status = Data([0xF8, 0xA2, 0, 0, 1, 0, 0x08, 0xC9, 0, 0, 0xBB, 0, 0x0B, 0xBF, 0, 0, 3, 0, 0xFC, 0xFD])
         var decoder = LegacyProtocol.StreamDecoder()
         let frames = decoder.append(status + captured.prefix(9))
-        #expect(frames == [.status(.init(speedKmh: 0, distanceMeters: 1870, elapsedSeconds: 2249, steps: 3007, padMode: .manual))])
+        #expect(frames == [.status(.init(speedKmh: 0, distanceMeters: 1870, elapsedSeconds: 2249, steps: 3007, padMode: .manual, countdown: 0))])
         #expect(decoder.append(captured.dropFirst(9)).count == 1)
     }
     @Test func historyIsAPollThatNeverWaitsBehindMotorCommands() throws {

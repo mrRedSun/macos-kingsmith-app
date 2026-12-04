@@ -89,8 +89,10 @@ public enum LegacyProtocol {
         func counter(_ offset: Int) -> Int {
             (Int(bytes[offset]) << 16) | (Int(bytes[offset + 1]) << 8) | Int(bytes[offset + 2])
         }
+        // Byte 2 is the belt state: 0 stopped, 1 running, and 9, 8, 7 while counting down after Start.
         return .init(speedKmh: Double(bytes[3]) / 10, distanceMeters: counter(8) * 10,
-                     elapsedSeconds: counter(5), steps: counter(11), padMode: Mode(rawValue: bytes[4]))
+                     elapsedSeconds: counter(5), steps: counter(11), padMode: Mode(rawValue: bytes[4]),
+                     countdown: [9: 3, 8: 2, 7: 1][bytes[2]] ?? 0)
     }
 
     /// Reassembles split/coalesced BLE notifications. The bounded buffer drops

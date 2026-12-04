@@ -158,6 +158,8 @@ public enum PadWalks {
             next.hasSteps = current.hasSteps || update.steps != nil; next.padTracked = true; next.revision = 1
             return next
         }
+        // The pad counts a few seconds of belt time with nobody on it; that isn't a walk.
+        guard counters.steps > 0 || counters.meters > 0 else { return nil }
         var session = WalkingSession(startedAt: date.addingTimeInterval(-Double(seconds)))
         session.endedAt = date
         session.setPadTotals(counters)

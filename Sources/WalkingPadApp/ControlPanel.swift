@@ -2,8 +2,9 @@ import SwiftUI
 import WalkingPadCore
 
 /// Belt controls. Speed commands are only sent while the belt moves: on A1-style pads
-/// "speed 0" is Stop, so a speed command could otherwise start the belt. A preset tapped
-/// while the belt is stopped starts it and changes speed once it moves.
+/// "speed 0" is Stop, so a speed command could otherwise start the belt. While the belt is
+/// stopped, the presets and − / + pick the start speed, which Start sets once the belt moves:
+/// the pad's own start speed isn't reported, so the app always sets one.
 struct ControlPanel<Metrics: View>: View {
     struct Live { var moving: Bool; var busy: Bool }
 
@@ -15,6 +16,10 @@ struct ControlPanel<Metrics: View>: View {
     let presets: [Double]
     /// Auto or manual, for KingSmith pads; nil hides the choice. In auto the pad sets the speed.
     let mode: Binding<LegacyProtocol.Mode>?
+    /// The speed Start goes to in manual mode.
+    let startSpeed: Binding<Double>
+    /// Seconds until the belt moves after Start, as the pad reports them; 0 or nil otherwise.
+    let countdown: Int?
     /// Read at send time, so a debounced change never fires after the belt stopped.
     let live: () -> Live
     let start: () -> Void
@@ -25,7 +30,7 @@ struct ControlPanel<Metrics: View>: View {
     @State private var starting = false
     @State private var target: Double?
     @State private var pending: Task<Void, Never>?
-    /// A preset tapped while stopped: applied once the belt moves.
+    /// The start speed of a Start in progress: applied once the belt moves.
     @State private var startAt: Double?
     /// Stop was pressed and the belt is still slowing down.
     @State private var stopping = false
@@ -35,21 +40,29 @@ struct ControlPanel<Metrics: View>: View {
     @State private var trend = 0
 
     init(actualKmh: Double?, canControl: Bool, canStop: Bool, imperial: Bool, range: FTMS.SpeedRange,
-         presets: [Double], mode: Binding<LegacyProtocol.Mode>? = nil, live: @escaping () -> Live,
+         presets: [Double], mode: Binding<LegacyProtocol.Mode>? = nil, startSpeed: Binding<Double>,
+         countdown: Int?, live: @escaping () -> Live,
          start: @escaping () -> Void, stop: @escaping () -> Void, setSpeed: @escaping (Double) -> Void,
          @ViewBuilder metrics: () -> Metrics) {
         self.actualKmh = actualKmh; self.canControl = canControl; self.canStop = canStop
         self.imperial = imperial; self.range = range; self.presets = presets; self.mode = mode
+        self.startSpeed = startSpeed; self.countdown = countdown
         self.live = live; self.start = start; self.stop = stop; self.setSpeed = setSpeed; self.metrics = metrics()
     }
 
     private var moving: Bool { (actualKmh ?? 0) > 0 }
     private var auto: Bool { mode?.wrappedValue == .auto }
     private var speedEnabled: Bool { canControl && moving && !auto }
-    /// Presets also start a stopped belt, except in auto mode.
-    private var presetsEnabled: Bool { canControl && !auto && (moving || !starting) }
-    /// What the step buttons and preset highlight work from: the pending target, else the belt.
-    private var workingKmh: Double? { target ?? (moving ? actualKmh : nil) }
+    /// While stopped, the speed controls pick the start speed instead (not in auto mode).
+    private var startSpeedEditable: Bool { canControl && !moving && !starting && counting == nil && !auto }
+    private var controlsEnabled: Bool { moving ? speedEnabled : startSpeedEditable }
+    private var snappedStartSpeed: Double { SpeedControl.snap(startSpeed.wrappedValue, range: range) }
+    /// What the step buttons and preset highlight work from: the pending target, else the
+    /// belt, else the start speed.
+    private var workingKmh: Double? {
+        moving ? target ?? actualKmh : auto ? nil : startAt ?? snappedStartSpeed
+    }
+    private var counting: Int? { countdown.flatMap { $0 > 0 && !moving ? $0 : nil } }
     private var unit: String { imperial ? "mph" : "km/h" }
 
     var body: some View {
@@ -63,14 +76,17 @@ struct ControlPanel<Metrics: View>: View {
         }
         .animation(.snappy(duration: 0.2), value: moving)
         .onChange(of: actualKmh) { previous, actual in
-            trend = previous.flatMap { old in actual.map { $0 > old + 0.05 ? 1 : $0 < old - 0.05 ? -1 : 0 } } ?? 0
+            let direction = previous.flatMap { old in actual.map { $0 > old + 0.05 ? 1 : $0 < old - 0.05 ? -1 : 0 } } ?? 0
+            trend = direction
             guard let actual, actual > 0 else { cancelPending(); target = nil; stopping = false; return }
             starting = false
             if let kmh = startAt {
+                // Always sent: the pad's own start speed may differ, and it dips on the way up.
                 startAt = nil
-                if abs(actual - kmh) >= 0.05 { change(to: kmh, delay: .zero) }
+                change(to: kmh, delay: .zero)
             }
-            if let target, abs(actual - target) < 0.05 { self.target = nil }
+            // Reached and holding, not just passing through on a dip.
+            if let target, abs(actual - target) < 0.05, direction == 0 { self.target = nil }
         }
         .onChange(of: canControl) { _, can in if !can { starting = false; startAt = nil; cancelPending() } }
         .task(id: starting) {
@@ -94,12 +110,15 @@ struct ControlPanel<Metrics: View>: View {
             Spacer(minLength: 8)
             VStack(spacing: 2) {
                 HStack(alignment: .firstTextBaseline, spacing: 5) {
-                    Text(actualKmh.map { SpeedControl.label($0, imperial: imperial) } ?? "—")
+                    // The pad's 3-2-1 before the belt moves, then the belt's real speed.
+                    Text(counting.map(String.init) ?? actualKmh.map { SpeedControl.label($0, imperial: imperial) } ?? "—")
                         .font(.system(size: 52, weight: .medium, design: .rounded))
+                        .foregroundStyle(counting == nil ? AnyShapeStyle(.primary) : AnyShapeStyle(Color.beltStart))
                         .monospacedDigit().contentTransition(.numericText())
-                    Text(unit).font(.callout).foregroundStyle(.secondary)
+                    Text(counting == nil ? unit : "s").font(.callout).foregroundStyle(.secondary)
                 }
-                SpeedHeading(actualKmh: actualKmh, target: target, starting: starting, startAt: startAt,
+                // A countdown also comes from Start on the remote.
+                SpeedHeading(actualKmh: actualKmh, target: target, starting: starting || counting != nil, startAt: startAt,
                              stopping: stopping, trend: trend, auto: auto, imperial: imperial)
                     .contentTransition(.opacity)
             }
@@ -108,6 +127,7 @@ struct ControlPanel<Metrics: View>: View {
             stepButton(1, symbol: "plus", name: "Faster", key: .upArrow)
         }
         .animation(.snappy(duration: 0.25), value: actualKmh)
+        .animation(.snappy(duration: 0.25), value: countdown)
         .animation(.snappy(duration: 0.2), value: target)
         .animation(.snappy(duration: 0.2), value: stopping)
     }
@@ -115,14 +135,14 @@ struct ControlPanel<Metrics: View>: View {
     private func stepButton(_ steps: Int, symbol: String, name: String, key: KeyEquivalent) -> some View {
         let base = workingKmh ?? range.minimum
         let next = SpeedControl.adjust(base, by: steps, imperial: imperial, range: range)
-        return Button { change(to: next, delay: .milliseconds(450)) } label: {
+        return Button { moving ? change(to: next, delay: .milliseconds(450)) : (startSpeed.wrappedValue = next) } label: {
             Image(systemName: symbol).font(.title3.weight(.semibold)).frame(width: 34, height: 34)
         }
         .buttonStyle(.glass).buttonBorderShape(.circle)
-        .disabled(!speedEnabled || abs(next - base) < 0.01)
+        .disabled(!controlsEnabled || abs(next - base) < 0.01)
         .keyboardShortcut(key, modifiers: [])
-        .help("\(name) (\(steps > 0 ? "↑" : "↓"))")
-        .accessibilityLabel(name)
+        .help("\(moving ? name : "\(name) start") (\(steps > 0 ? "↑" : "↓"))")
+        .accessibilityLabel(moving ? name : "\(name) start speed")
     }
 
     private var presetRow: some View {
@@ -131,7 +151,7 @@ struct ControlPanel<Metrics: View>: View {
                 HStack(spacing: 8) {
                     ForEach(Array(presets.enumerated()), id: \.offset) { _, kmh in
                         let selected = (workingKmh ?? startAt).map { abs($0 - kmh) < 0.05 } ?? false
-                        Button { moving ? change(to: kmh, delay: .zero) : startBelt(at: kmh) } label: {
+                        Button { moving ? change(to: kmh, delay: .zero) : (startSpeed.wrappedValue = kmh) } label: {
                             Text(SpeedControl.label(kmh, imperial: imperial))
                                 .font(.callout.weight(selected ? .semibold : .regular)).monospacedDigit()
                                 .frame(maxWidth: .infinity).padding(.vertical, 8)
@@ -140,8 +160,8 @@ struct ControlPanel<Metrics: View>: View {
                         .buttonStyle(.plain)
                         .glassEffect(.regular.tint(selected ? Color.accentColor.opacity(0.3) : .clear).interactive(),
                                      in: .capsule)
-                        .disabled(!presetsEnabled)
-                        .accessibilityLabel("\(moving ? "Set speed" : "Start") at \(SpeedControl.label(kmh, imperial: imperial)) \(unit)")
+                        .disabled(!controlsEnabled)
+                        .accessibilityLabel("\(moving ? "Set speed" : "Start speed") \(SpeedControl.label(kmh, imperial: imperial)) \(unit)")
                         .accessibilityAddTraits(selected ? [.isSelected] : [])
                     }
                 }
@@ -153,7 +173,7 @@ struct ControlPanel<Metrics: View>: View {
     }
     private var hint: String? {
         if auto { return "Auto: the pad speeds up as you walk toward the front and stops when you step off." }
-        return moving ? nil : "Tap a speed to start at it."
+        return moving ? nil : "Start speed. After Start the pad counts down 3 seconds, then the belt speeds up to it."
     }
 
     /// Like the phone app: auto or manual, switched while the belt is stopped.
@@ -194,11 +214,13 @@ struct ControlPanel<Metrics: View>: View {
                     .disabled(!canStop)
                     .keyboardShortcut(.space, modifiers: [])
                 } else {
-                    Button { startBelt(at: nil) } label: {
+                    Button { startBelt(at: auto ? nil : snappedStartSpeed) } label: {
                         if starting {
                             Label { Text("Starting…") } icon: { ProgressView().controlSize(.small) }
-                        } else {
+                        } else if auto {
                             Label("Start", systemImage: "play.fill")
+                        } else {
+                            Label("Start at \(SpeedControl.label(snappedStartSpeed, imperial: imperial)) \(unit)", systemImage: "play.fill")
                         }
                     }
                     .buttonStyle(BeltButtonStyle(tint: .beltStart))
@@ -256,7 +278,7 @@ struct SpeedHeading: View {
             chip("Target \(SpeedControl.label(target, imperial: imperial)) \(unit)",
                  symbol: target > (actualKmh ?? 0) ? "arrow.up" : "arrow.down", tint: .accentColor)
         } else if starting {
-            chip(startAt.map { "Starting, then \(SpeedControl.label($0, imperial: imperial)) \(unit)" } ?? "Starting",
+            chip(startAt.map { "Starting at \(SpeedControl.label($0, imperial: imperial)) \(unit)" } ?? "Starting",
                  symbol: "play.fill", tint: .beltStart)
         } else {
             let text = actualKmh == nil ? "Waiting for the pad"

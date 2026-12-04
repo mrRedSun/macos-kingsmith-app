@@ -10,10 +10,10 @@ import WalkingPadCore
 struct ControlPanelRenderTests {
     nonisolated static let enabled = ProcessInfo.processInfo.environment["WALKINGPAD_SNAPSHOTS"] != nil
 
-    private func panel(actual: Double?, mode: LegacyProtocol.Mode? = .manual) -> some View {
+    private func panel(actual: Double?, mode: LegacyProtocol.Mode? = .manual, countdown: Int? = 0) -> some View {
         ControlPanel(actualKmh: actual, canControl: true, canStop: true, imperial: false,
                      range: .conservative, presets: SpeedControl.defaultPresetsKmh,
-                     mode: mode.map { .constant($0) },
+                     mode: mode.map { .constant($0) }, startSpeed: .constant(3.0), countdown: countdown,
                      live: { .init(moving: false, busy: false) },
                      start: {}, stop: {}, setSpeed: { _ in }) {
             HStack(alignment: .top, spacing: 16) {
@@ -48,6 +48,7 @@ struct ControlPanelRenderTests {
                 panel(actual: nil)
                 panel(actual: 3.0)
                 panel(actual: 2.4, mode: .auto)
+                panel(actual: 0, countdown: 2)
                 VStack(spacing: 14) {
                     SpeedHeading(actualKmh: 2.6, target: 4.0, starting: false, startAt: nil, stopping: false, trend: 1, auto: false, imperial: false)
                     SpeedHeading(actualKmh: 4.0, target: 2.5, starting: false, startAt: nil, stopping: false, trend: -1, auto: false, imperial: false)

@@ -61,7 +61,7 @@ Your walk history stays in `~/Library/Application Support/WalkingPad`. Delete th
 1. Wake your pad. Close the official KS Fit app, or turn off Bluetooth on your phone, so the pad is free to connect.
 2. Click the WalkingPad icon in the menu bar, then **Find walking pad**.
 3. Pick your pad from the list. From now on, the app connects to it by itself.
-4. Press **Start**, or tap a speed preset to start at that speed. The pad counts down from 3, then the belt moves.
+4. Pick a start speed with a preset or **−** and **+** (it starts as the speed you last walked at), then press **Start at 3.0 km/h**. The pad counts down 3, 2, 1 in the popup, then the belt speeds up to that speed.
 5. Change speed with **−** and **+**, the ↓ and ↑ keys, or a preset (2, 3, 4, or 5 km/h by default). The big number is the belt's real speed; while it ramps to a speed you picked, a **Target** label under it shows where it's heading.
 6. Press **Stop belt** or Space to stop.
 
@@ -105,8 +105,8 @@ Turn on **Two rows** to stack them in pairs, which keeps the item narrow. Turn e
 
 **Totals from** picks what the numbers count:
 
+- **Today** (default): every walk today.
 - **This session**: the current walk.
-- **Today**: every walk today.
 - **Pad totals**: what the pad itself is showing right now.
 
 ## History
@@ -118,7 +118,7 @@ The pad counts each walk itself, so the app's totals match the pad's display. A 
 - If the app was closed or disconnected during a walk, it picks up the pad's numbers when it reconnects. Nothing is lost.
 - Stopping and starting the belt continues the same walk. A new walk begins when the pad goes back to standby.
 - A pad left in manual mode can keep one walk going for days. Each day then gets only what you walked that day.
-- The pad only counts while someone is walking. Running it empty adds almost nothing.
+- The pad only counts while someone is walking. Running it empty adds a few seconds of belt time, which the app doesn't record as a walk.
 - The pad remembers only its latest walk. If you take several walks with the app closed, only the last one shows up.
 - A walk that runs past midnight is split there, so each day counts only its own part.
 

@@ -27,6 +27,13 @@ struct PadWalkTests {
         #expect(same == walk)
         #expect(PadWalks.ingest(sample(0, 0, 0, speed: 0), at: hoursLater, latest: walk) == nil)
     }
+    @Test func beltTimeWithoutStepsOrDistanceIsNotAWalk() throws {
+        // After a reset, an empty belt added 12 s and nothing else.
+        let walk = try #require(PadWalks.ingest(sample(1120, 930, 1529), at: t0, latest: nil))
+        #expect(PadWalks.ingest(sample(12, 0, 0), at: t0.addingTimeInterval(1800), latest: walk) == nil)
+        let walking = try #require(PadWalks.ingest(sample(20, 10, 12), at: t0.addingTimeInterval(1810), latest: walk))
+        #expect(walking.id != walk.id && walking.steps == 12)
+    }
     @Test func resetCountersStartANewSession() throws {
         let walk = try #require(PadWalks.ingest(sample(600, 500, 800), at: t0, latest: nil))
         let reset = try #require(PadWalks.ingest(sample(5, 0, 6), at: t0.addingTimeInterval(60), latest: walk))

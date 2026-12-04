@@ -137,6 +137,8 @@ private struct PadMenu: View {
             range: bluetooth.speedRange,
             presets: SpeedControl.presets(model.speedPresets, range: bluetooth.speedRange),
             mode: bluetooth.profile == .ftms ? nil : .init(get: { model.beltMode }, set: model.chooseMode),
+            startSpeed: $model.startSpeed,
+            countdown: bluetooth.fresh ? bluetooth.telemetry.countdown : nil,
             live: { [bluetooth] in
                 .init(moving: bluetooth.fresh && (bluetooth.telemetry.speedKmh ?? 0) > 0, busy: bluetooth.busy)
             },

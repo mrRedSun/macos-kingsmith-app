@@ -26,13 +26,16 @@ public enum FTMS {
         public var steps: Int?
         /// KingSmith pads only.
         public var padMode: LegacyProtocol.Mode?
-        public init(speedKmh: Double? = nil, distanceMeters: Int? = nil,
-                    elapsedSeconds: Int? = nil, steps: Int? = nil, padMode: LegacyProtocol.Mode? = nil) {
+        /// KingSmith pads only: seconds until the belt moves after Start (3, 2, 1), else 0.
+        public var countdown: Int?
+        public init(speedKmh: Double? = nil, distanceMeters: Int? = nil, elapsedSeconds: Int? = nil,
+                    steps: Int? = nil, padMode: LegacyProtocol.Mode? = nil, countdown: Int? = nil) {
             self.speedKmh = speedKmh
             self.distanceMeters = distanceMeters
             self.elapsedSeconds = elapsedSeconds
             self.steps = steps
             self.padMode = padMode
+            self.countdown = countdown
         }
         public mutating func merge(_ update: Self) {
             if let value = update.speedKmh { speedKmh = value }
@@ -40,6 +43,7 @@ public enum FTMS {
             if let value = update.elapsedSeconds { elapsedSeconds = value }
             if let value = update.steps { steps = value }
             if let value = update.padMode { padMode = value }
+            if let value = update.countdown { countdown = value }
         }
     }
 

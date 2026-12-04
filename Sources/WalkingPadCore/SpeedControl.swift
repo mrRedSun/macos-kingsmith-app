@@ -40,3 +40,27 @@ public enum SpeedControl {
         return source.map { snap($0, range: range) }
     }
 }
+
+/// Remembers the speed someone last walked at: one the belt held for `samples` readings in a
+/// row. Start ramps (KS-BDC2 dips to 1.8 km/h on its way to 3.0) and the slow-down after Stop
+/// change on almost every reading, so they don't count.
+public struct WalkingSpeedMemory: Sendable {
+    public private(set) var speed: Double?
+    private let samples: Int
+    private var candidate: Double?
+    private var count = 0
+
+    public init(speed: Double?, samples: Int = 3) {
+        self.speed = speed; self.samples = samples
+    }
+
+    /// Feeds one speed reading; returns true when the remembered speed changed.
+    public mutating func observe(_ kmh: Double?) -> Bool {
+        guard let kmh else { return false }
+        guard kmh > 0 else { candidate = nil; count = 0; return false }
+        if let candidate, abs(candidate - kmh) < 0.05 { count += 1 } else { candidate = kmh; count = 1 }
+        guard count >= samples, speed.map({ abs($0 - kmh) >= 0.05 }) ?? true else { return false }
+        speed = kmh
+        return true
+    }
+}

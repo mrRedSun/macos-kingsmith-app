@@ -25,7 +25,7 @@ final class AppModel: ObservableObject {
     @Published var barStacked = UserDefaults.standard.object(forKey: "barStacked") as? Bool ?? true {
         didSet { UserDefaults.standard.set(barStacked, forKey: "barStacked") }
     }
-    @Published var barSource = UserDefaults.standard.string(forKey: "barSource") ?? "session" {
+    @Published var barSource = UserDefaults.standard.string(forKey: "barSource") ?? "today" {
         didSet { UserDefaults.standard.set(barSource, forKey: "barSource") }
     }
     /// Four speed presets in km/h, the unit the pad uses.
@@ -69,6 +69,13 @@ final class AppModel: ObservableObject {
         }
     }
     func startBelt() { bluetooth.start(mode: beltMode) }
+    /// The speed Start goes to (manual mode): the last speed someone walked at, or one picked
+    /// while the belt was stopped. The pad's own start speed isn't reported, so the app sets it.
+    @Published var startSpeed = UserDefaults.standard.object(forKey: "startSpeed") as? Double
+        ?? SpeedControl.defaultPresetsKmh[0] {
+        didSet { UserDefaults.standard.set(startSpeed, forKey: "startSpeed") }
+    }
+    private var walkingSpeed = WalkingSpeedMemory(speed: nil)
     /// Stops the belt once nobody has walked on it for `stepOffDelay` seconds.
     @Published var stepOffStop = UserDefaults.standard.object(forKey: "stepOffStop") as? Bool ?? true {
         didSet { UserDefaults.standard.set(stepOffStop, forKey: "stepOffStop"); applyStepOff() }
@@ -148,6 +155,10 @@ final class AppModel: ObservableObject {
     }
 
     private func record(_ update: FTMS.Telemetry) {
+        // In auto mode the pad picks the speed, so it isn't one to start at.
+        if update.padMode != .auto, walkingSpeed.observe(update.speedKmh), let kmh = walkingSpeed.speed {
+            startSpeed = kmh
+        }
         guard bluetooth.profile == .ftms else { return followPadWalk(update) }
         guard let session = accumulator.ingest(update) else { return }
         upsert(session)
