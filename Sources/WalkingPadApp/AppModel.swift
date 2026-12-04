@@ -115,10 +115,11 @@ final class AppModel: ObservableObject {
         bluetooth.onDisconnect = { [weak self] in
             self?.accumulator.reset(); self?.padLive = nil
         }
+        // The system posts the day change from a background queue. This closure is main-actor
+        // isolated, and Swift traps if it runs anywhere else, so hop to main before it runs.
         dayChangeSubscription = NotificationCenter.default.publisher(for: .NSCalendarDayChanged)
-            .sink { [weak self] _ in
-                Task { @MainActor in self?.objectWillChange.send() }
-            }
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.objectWillChange.send() }
         openStore()
     }
 
