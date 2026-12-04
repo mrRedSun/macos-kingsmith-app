@@ -2,8 +2,8 @@
 class Walkingpad < Formula
   desc "Menu-bar client for KingSmith WalkingPad treadmills"
   homepage "https://github.com/mrRedSun/macos-kingsmith-app"
-  url "https://github.com/mrRedSun/macos-kingsmith-app/archive/refs/tags/v0.2.1.tar.gz"
-  sha256 "3dce84262caffa3cd6bc0ed43852451e590c77ed8bd1360686a4e82ee9e7b997"
+  url "https://github.com/mrRedSun/macos-kingsmith-app/archive/refs/tags/v0.3.0.tar.gz"
+  sha256 "e459d8f1821c91870e0472b1b00d41d4bc87d9a1126bdc376895e3c4664f6689"
   license "MIT"
   head "https://github.com/mrRedSun/macos-kingsmith-app.git", branch: "main"
 
