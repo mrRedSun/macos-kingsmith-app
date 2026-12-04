@@ -1,6 +1,7 @@
 import Foundation
 import CoreBluetooth
 import Combine
+import os
 import WalkingPadCore
 
 @MainActor
@@ -29,7 +30,9 @@ final class BluetoothController: NSObject, ObservableObject, @preconcurrency CBC
     @Published private(set) var commandNotice: String?
     /// When the app last stopped an empty belt; cleared by the next Start.
     @Published private(set) var steppedOffAt: Date?
-    @Published var errorMessage: String?
+    @Published var errorMessage: String? {
+        didSet { Logger.bluetooth.shown(errorMessage, replacing: oldValue) }
+    }
     var onTelemetry: ((FTMS.Telemetry) -> Void)?
     var onPadRecord: ((LegacyProtocol.Record) -> Void)?
     var onDisconnect: (() -> Void)?

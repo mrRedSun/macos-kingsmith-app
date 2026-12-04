@@ -139,6 +139,8 @@ The pad counts each walk itself, so the app's totals match the pad's display. A 
 
 **The popup says "Waiting for KS-BDC2".** The pad is asleep or out of range. The app connects as soon as it wakes. Click **Stop waiting** to stop trying.
 
+**The app quit by itself.** Next time you open the popup, it says WalkingPad quit unexpectedly. **Report on GitHub…** opens a new issue in your browser with the crash details filled in: the app and macOS versions, the error, and where in the code it happened. Nothing is sent until you check it and submit it yourself. **Show report** opens the full crash report in Finder.
+
 ## Compatibility
 
 | Pad | Status |
@@ -151,7 +153,7 @@ If you try it with another model, please open an issue and say how it went.
 
 ## Privacy
 
-Everything stays on your Mac: walks are saved in `~/Library/Application Support/WalkingPad/statistics.sqlite`. The app makes no network connections.
+Everything stays on your Mac: walks are saved in `~/Library/Application Support/WalkingPad/statistics.sqlite`. The app makes no network connections. Crash details only reach GitHub if you choose **Report on GitHub…** and submit the issue yourself.
 
 ## For developers
 

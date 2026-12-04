@@ -210,6 +210,17 @@ private struct PadMenu: View {
     }
 
     @ViewBuilder private var messages: some View {
+        if let crash = model.crashReport {
+            InlineNotice(message: "WalkingPad quit unexpectedly on \(crash.date.formatted(date: .abbreviated, time: .shortened)). "
+                         + "Reporting it opens a GitHub issue with the crash details for you to check and submit.",
+                         symbol: "exclamationmark.octagon") {
+                HStack {
+                    Button("Report on GitHub…") { model.reportCrash() }
+                    Button("Show report") { model.showCrashReport() }
+                    Button("Dismiss") { model.dismissCrash() }
+                }
+            }
+        }
         if let message = bluetooth.errorMessage {
             InlineNotice(message: message, symbol: "exclamationmark.triangle") {
                 Button("Dismiss") { bluetooth.errorMessage = nil }

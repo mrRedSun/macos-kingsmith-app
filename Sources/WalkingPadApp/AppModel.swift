@@ -2,6 +2,7 @@ import SwiftUI
 import AppKit
 import UniformTypeIdentifiers
 import Combine
+import os
 import ServiceManagement
 import WalkingPadCore
 
@@ -9,8 +10,14 @@ import WalkingPadCore
 final class AppModel: ObservableObject {
     let bluetooth = BluetoothController()
     @Published private(set) var sessions: [WalkingSession] = []
-    @Published var storageError: String?
-    @Published var exportError: String?
+    @Published var storageError: String? {
+        didSet { Logger.app.shown(storageError, replacing: oldValue) }
+    }
+    @Published var exportError: String? {
+        didSet { Logger.app.shown(exportError, replacing: oldValue) }
+    }
+    /// The newest crash since the user last dismissed one, from macOS's crash reports.
+    @Published private(set) var crashReport: CrashReport?
     @Published var quitNeedsConfirmation = false
     @Published private(set) var quitting = false
     @Published private(set) var storageReady = false
@@ -41,7 +48,9 @@ final class AppModel: ObservableObject {
     }
     /// Mirrors the system login item, which the user can also remove in System Settings.
     @Published private(set) var openAtLogin = SMAppService.mainApp.status == .enabled
-    @Published var loginItemError: String?
+    @Published var loginItemError: String? {
+        didSet { Logger.app.shown(loginItemError, replacing: oldValue) }
+    }
     func setOpenAtLogin(_ enabled: Bool) {
         do {
             if enabled { try SMAppService.mainApp.register() }
@@ -100,6 +109,12 @@ final class AppModel: ObservableObject {
     private var padLive: UUID?
 
     init() {
+        let info = Bundle.main.infoDictionary
+        Logger.app.notice("""
+            Launched \(info?["CFBundleShortVersionString"] as? String ?? "?", privacy: .public) \
+            (\(info?["CFBundleVersion"] as? String ?? "?", privacy: .public))
+            """)
+        checkForCrash()
         barMetrics = MetricPreferences.enabled(barMetrics).map(\.rawValue)
         bluetooth.stepExtension = stepExtension
         bluetooth.autoConnect = autoConnect
@@ -145,6 +160,51 @@ final class AppModel: ObservableObject {
                 repairCarriedOverWalk()
             } catch { storageError = "Statistics are not saved: \(error.localizedDescription)" }
         }
+    }
+
+    private static let crashesSeenKey = "crashReportsSeenUntil"
+    private static let repository = URL(string: "https://github.com/mrRedSun/macos-kingsmith-app")!
+
+    /// Looks for a crash report macOS wrote since the user last dismissed one.
+    private func checkForCrash() {
+        let defaults = UserDefaults.standard
+        guard let seen = defaults.object(forKey: Self.crashesSeenKey) as? Date else {
+            // First launch with crash reporting: crashes from before are old news.
+            defaults.set(Date(), forKey: Self.crashesSeenKey)
+            return
+        }
+        let bundleID = Bundle.main.bundleIdentifier ?? "app.walkingpad.native"
+        Task {
+            let reports = await Task.detached(priority: .utility) {
+                let library = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0]
+                return CrashReport.reports(in: library.appending(path: "Logs/DiagnosticReports"),
+                                           bundleID: bundleID, after: seen)
+            }.value
+            guard let newest = reports.first else { return }
+            Logger.app.error("""
+                Previous run crashed: \(newest.issueTitle, privacy: .public), \
+                report \(newest.file.lastPathComponent, privacy: .public)
+                """)
+            crashReport = newest
+        }
+    }
+
+    /// Opens a pre-filled GitHub issue in the browser; the user reviews it before submitting.
+    func reportCrash() {
+        guard let crashReport, let url = crashReport.issueURL(repository: Self.repository) else { return }
+        NSWorkspace.shared.open(url)
+        dismissCrash()
+    }
+
+    func showCrashReport() {
+        guard let crashReport else { return }
+        NSWorkspace.shared.activateFileViewerSelecting([crashReport.file])
+    }
+
+    func dismissCrash() {
+        guard let crashReport else { return }
+        UserDefaults.standard.set(crashReport.date, forKey: Self.crashesSeenKey)
+        self.crashReport = nil
     }
 
     /// Earlier versions counted a pad walk left open overnight again on the next day. Runs once.

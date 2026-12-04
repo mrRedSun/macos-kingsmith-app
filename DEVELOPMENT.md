@@ -123,6 +123,15 @@ Sessions are stored in `~/Library/Application Support/WalkingPad/statistics.sqli
 
 Writes go through the `SessionStore` actor, off the UI thread. SQLite runs in WAL mode with full synchronous commits; upserts are revision-guarded so an older snapshot can't overwrite newer totals. Idle or identical samples don't write. Quit drains pending writes and offers quitting without saving if storage fails. CSV export has UTC timestamps, meters, seconds, optional steps, and `time_estimated`.
 
+## Diagnostics
+
+- **Log**: errors the popup shows, and each launch with its version, go to the unified log under subsystem `app.walkingpad.native` (categories `app` and `bluetooth`):
+  ```sh
+  /usr/bin/log show --last 1d --info --predicate 'subsystem == "app.walkingpad.native"'
+  ```
+- **Crashes**: on launch, the app reads its own reports in `~/Library/Logs/DiagnosticReports` (`CrashReport`) written since the last one the user dismissed (`crashReportsSeenUntil` default; the first launch sets it to now). The popup offers a pre-filled GitHub issue with the versions, exception, runtime messages, and the crashed thread's symbols, but no paths or identifiers, plus a Finder link to the full report.
+- Swift 6 checks actor isolation at run time: a `@MainActor` closure called off the main thread stops the app with `EXC_BREAKPOINT` in `swift_task_checkIsolatedSwift`. System notifications such as `NSCalendarDayChanged` arrive on background queues, so receive them on the main queue first.
+
 ## Not yet measured
 
 Idle CPU, memory, and latency. FTMS is notification-driven; legacy connections poll once a second only while connected, and discovery scans stop after 12 seconds.
